@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#F7F3EC" id="metaThemeColor" />
+  <title>木韵七巧 · 立体手工拼图</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body data-theme="timber">
+  <!-- Bespoke photographic scenic background layer -->
+  <div class="scene-bg-layer" aria-hidden="true"></div>
+  <!-- Subtle atmospheric ambient light & floating motes canvas -->
+  <canvas id="ambientCanvas" class="ambient-canvas" aria-hidden="true"></canvas>
+
+  <!-- Global Apple Game Center-Style Achievement Unlock Toast -->
+  <div class="achievement-toast hidden" id="achievementToast" role="status" aria-live="polite">
+    <span class="ach-ico">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 2.4l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.21l-5.8 3.05 1.11-6.46-4.7-4.58 6.49-.94L12 2.4z" />
+      </svg>
+    </span>
+    <div class="ach-text">
+      <small>解锁成就</small>
+      <strong id="achToastTitle">初试身手</strong>
+    </div>
+    <span class="ach-xp" id="achToastXp">+50 经验</span>
+  </div>
+
+  <!-- ==================== SCREEN 1: TITLE HOME SCREEN ==================== -->
+  <section id="screenTitle" class="screen screen-title">
+    <div class="title-topbar">
+      <div class="rank-pill" id="titleRankPill">
+        <span class="rank-badge" id="titleRankLv">Lv.1</span>
+        <div class="rank-meta">
+          <strong id="titleRankName">初学巧童</strong>
+          <div class="rank-xp-track">
+            <div class="rank-xp-fill" id="titleRankBar" style="width: 10%"></div>
+          </div>
+        </div>
+        <span class="rank-stars" id="titleTotalStars">
+          <svg class="ico-inline star-ico" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2.5l2.85 5.77 6.37.93-4.61 4.49 1.09 6.34L12 17.04l-5.7 2.99 1.09-6.34-4.61-4.49 6.37-.93L12 2.5z" />
+          </svg>
+          <span id="titleStarsText">0 / 48</span>
+        </span>
+      </div>
+
+      <div class="hud-quick-controls">
+        <div class="material-switcher" role="group" aria-label="材质与场景">
+          <button class="mat-pill active" data-theme="timber" title="原木手磨 · 温润实木">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #D2A87C, #8E6242)"></span>
+            <span>原木</span>
+          </button>
+          <button class="mat-pill" data-theme="ceramic" title="天青瓷釉 · 温润哑瓷">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #A3BEB8, #D9B7AD)"></span>
+            <span>瓷釉</span>
+          </button>
+          <button class="mat-pill" data-theme="frosted" title="磨砂柔感 · 极简亲肤">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #D98A6C, #7F98AC)"></span>
+            <span>柔砂</span>
+          </button>
+          <button class="mat-pill" data-theme="slate" title="砚石夜光 · 静谧暗调">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #4B5568, #C99B68)"></span>
+            <span>砚石</span>
+          </button>
+        </div>
+
+        <button class="hud-icon-btn" id="btnTitleBgm" title="古筝轻音乐开关" aria-label="背景音乐开关">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        </button>
+
+        <button class="hud-icon-btn" id="btnTitleSfx" title="木块音效开关" aria-label="音效开关">
+          <svg class="ico-sfx-on" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <svg class="ico-sfx-off hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="22" y1="9" x2="16" y2="15" />
+            <line x1="16" y1="9" x2="22" y2="15" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="title-center">
+      <!-- Sculpted Rounded-Edge 3D Tangram Centerpiece -->
+      <div class="hero-emblem-wrap" aria-hidden="true">
+        <svg id="heroTangramSvg" class="hero-tangram-svg" viewBox="-3.1 -3.1 6.2 6.5"></svg>
+      </div>
+
+      <div class="title-heading">
+        <span class="title-kicker">TACTILE STUDIO TANGRAM</span>
+        <h1>木韵七巧</h1>
+        <p class="title-tagline">温润倒角 · 自然光影 · 拟真材质 · 匠心闯关</p>
+      </div>
+
+      <div class="title-menu">
+        <div class="title-primary-row">
+          <button class="game-btn primary-cta" id="btnStartPlay">
+            <span class="cta-main" id="btnStartPlayLabel">开始闯关 · 第 1 关</span>
+            <span class="cta-sub" id="btnStartPlaySub">经典正方形</span>
+          </button>
+
+          <button class="game-btn daily-cta" id="btnDailyChallenge">
+            <span class="daily-badge" id="dailyStatusBadge">每日一拼</span>
+            <span class="daily-title" id="dailyTitleLabel">今日特选</span>
+            <small id="dailyStreakMini">连续 0 天</small>
+          </button>
+        </div>
+
+        <div class="title-menu-row four-col">
+          <button class="game-btn secondary-cta" id="btnOpenMap">
+            <span class="btn-svg-ico">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="2" />
+                <rect x="14" y="3" width="7" height="7" rx="2" />
+                <rect x="3" y="14" width="7" height="7" rx="2" />
+                <rect x="14" y="14" width="7" height="7" rx="2" />
+              </svg>
+            </span>
+            <span>关卡地图</span>
+            <small id="mapProgressMini">0 / 16 关</small>
+          </button>
+
+          <button class="game-btn secondary-cta" id="btnOpenGallery">
+            <span class="btn-svg-ico">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                <circle cx="12" cy="9.5" r="2.2" />
+              </svg>
+            </span>
+            <span>七巧图鉴</span>
+            <small id="galleryProgressMini">已收 0 / 16</small>
+          </button>
+
+          <button class="game-btn endless-cta" id="btnStartEndless">
+            <span class="btn-svg-ico">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z" />
+              </svg>
+            </span>
+            <span>无尽连关</span>
+            <small id="endlessBestMini">最高 0 连胜</small>
+          </button>
+
+          <button class="game-btn secondary-cta" id="btnStartSandbox">
+            <span class="btn-svg-ico">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 20 7 20 17 12 22 4 17 4 7 12 2" />
+                <line x1="12" y1="22" x2="12" y2="12" />
+                <polyline points="20 7 12 12 4 7" />
+              </svg>
+            </span>
+            <span>自由工坊</span>
+            <small>自创 / 导图</small>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SCREEN 2: CHAPTER STAGE MAP ==================== -->
+  <section id="screenMap" class="screen screen-map hidden">
+    <header class="map-header">
+      <button class="hud-back-btn" id="btnMapBack">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6" />
+        </svg>
+        <span>返回主页</span>
+      </button>
+      <div class="map-header-center">
+        <h2>闯关地图</h2>
+        <span class="map-subtitle" id="mapHeaderSummary">已通关 0 / 16 关 · 获得 0 / 48 星</span>
+      </div>
+      <button class="game-btn mini-endless-btn" id="btnMapEndless">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z" />
+        </svg>
+        <span>无尽连关</span>
+      </button>
+    </header>
+
+    <div class="chapter-bar" id="mapChapterBar" role="tablist" aria-label="章节切换"></div>
+    <div class="map-scroll" id="mapScroll"></div>
+  </section>
+
+  <!-- ==================== SCREEN 4: COMPENDIUM & ACHIEVEMENTS GALLERY ==================== -->
+  <section id="screenGallery" class="screen screen-gallery hidden">
+    <header class="map-header">
+      <button class="hud-back-btn" id="btnGalleryBack">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6" />
+        </svg>
+        <span>返回主页</span>
+      </button>
+      <div class="gallery-tabs" role="tablist">
+        <button class="gal-tab active" id="tabGalleryArt" data-gtab="art">作品图鉴</button>
+        <button class="gal-tab" id="tabGalleryAch" data-gtab="ach">成就徽章</button>
+      </div>
+      <span class="gallery-counter" id="galleryHeaderCounter">已点亮 0 / 16</span>
+    </header>
+
+    <div class="chapter-bar" id="galleryChapterBar" role="tablist" aria-label="图鉴章节"></div>
+    <div class="gallery-scroll" id="galleryScroll"></div>
+  </section>
+
+  <!-- ==================== SCREEN 3: IMMERSIVE TACTILE GAMEPLAY ==================== -->
+  <section id="screenGame" class="screen screen-game hidden">
+    <header class="game-hud">
+      <div class="hud-left">
+        <button class="hud-back-btn" id="btnGameBack" title="返回关卡地图">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          <span id="btnGameBackLabel">关卡</span>
+        </button>
+
+        <div class="stage-pill">
+          <span class="stage-num-badge" id="stageNumBadge">第 1 关</span>
+          <div class="stage-name-block">
+            <h2 id="levelTitle">经典正方形</h2>
+            <p id="levelSubtitle">七巧板最初的模样，万变不离其宗</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-center" id="puzzleMetrics">
+        <div class="hud-stat endless-only hidden" id="endlessHudStat" title="无尽连关连胜与得分">
+          <span class="endless-streak" id="endlessStreakText">连胜 ×0</span>
+          <strong id="endlessScoreText">0 分</strong>
+        </div>
+
+        <div class="hud-stat" title="本关用时">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9.5" />
+            <polyline points="12 7 12 12 15.5 14" />
+          </svg>
+          <strong id="timerText">00:00</strong>
+        </div>
+
+        <div class="hud-stat match-stat" title="当前拼图轮廓匹配度">
+          <span class="match-dot" id="matchDot"></span>
+          <span>匹配</span>
+          <strong id="matchPercent">0%</strong>
+          <div class="mini-match-bar">
+            <div class="mini-match-fill" id="matchBarFill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-center hidden" id="sandboxMetrics">
+        <label class="hud-toggle" title="显示对齐参考点阵">
+          <input type="checkbox" id="chkGrid" checked />
+          <span>参考点阵</span>
+        </label>
+        <label class="hud-toggle" title="开启 15° 精细角度旋转">
+          <input type="checkbox" id="chkFineAngle" />
+          <span>15° 微调</span>
+        </label>
+      </div>
+
+      <div class="hud-right">
+        <div class="material-switcher compact" role="group" aria-label="材质与场景">
+          <button class="mat-pill active" data-theme="timber" title="原木手磨">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #D2A87C, #8E6242)"></span>
+            <span>原木</span>
+          </button>
+          <button class="mat-pill" data-theme="ceramic" title="天青瓷釉">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #A3BEB8, #D9B7AD)"></span>
+            <span>瓷釉</span>
+          </button>
+          <button class="mat-pill" data-theme="frosted" title="磨砂柔感">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #D98A6C, #7F98AC)"></span>
+            <span>柔砂</span>
+          </button>
+          <button class="mat-pill" data-theme="slate" title="砚石夜光">
+            <span class="mat-dot" style="background: linear-gradient(135deg, #4B5568, #C99B68)"></span>
+            <span>砚石</span>
+          </button>
+        </div>
+
+        <button class="hud-icon-btn mobile-only-btn" id="btnMobileTheme" title="切换材质与场景" aria-label="切换材质">
+          <span class="mobile-theme-dot" id="mobileThemeDot"></span>
+        </button>
+
+        <button class="hud-icon-btn" id="btnBgm" title="古筝背景音乐开关" aria-label="背景音乐">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        </button>
+
+        <button class="hud-icon-btn" id="btnSound" title="木块音效开关" aria-label="音效">
+          <svg class="ico-sfx-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+          <svg class="ico-sfx-off hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="22" y1="9" x2="16" y2="15" />
+            <line x1="16" y1="9" x2="22" y2="15" />
+          </svg>
+        </button>
+
+        <button class="hud-icon-btn" id="btnHelp" title="操作指南与快捷键" aria-label="操作指南">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9.5" />
+            <path d="M9.4 9.2a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.5-2.6 3.7" />
+            <circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Soft-Machined Physical Tabletop Board -->
+    <main class="stage-main">
+      <div class="board-frame" id="boardFrame">
+        <div class="board-inner" id="boardWrap">
+          <svg id="boardSvg" class="board-svg" viewBox="-10.2 -6.2 20.4 12.4" preserveAspectRatio="xMidYMid meet">
+            <defs>
+              <!-- Subtle matte dot grid -->
+              <pattern id="dotGrid" width="1" height="1" patternUnits="userSpaceOnUse">
+                <circle cx="0.5" cy="0.5" r="0.032" fill="currentColor" opacity="0.20" />
+              </pattern>
+
+              <!-- ===== Natural Dual-Layer Physical Shadows ===== -->
+              <!-- Tight contact Ambient Occlusion right where piece meets board -->
+              <filter id="shadowAO" x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="0.055" />
+              </filter>
+
+              <!-- Soft diffused tabletop shadow (resting) -->
+              <filter id="shadowSoftRest" x="-35%" y="-35%" width="170%" height="170%">
+                <feGaussianBlur stdDeviation="0.20" />
+              </filter>
+
+              <!-- Wide airy diffused shadow (lifted in air) -->
+              <filter id="shadowSoftLift" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="0.42" />
+              </filter>
+
+              <!-- Soft CNC-milled wooden tray cavity inner shadow -->
+              <filter id="milledRecessFilter" x="-15%" y="-15%" width="130%" height="130%">
+                <feOffset dx="0.045" dy="0.11" />
+                <feGaussianBlur stdDeviation="0.14" result="blur" />
+                <feComposite operator="out" in="SourceGraphic" in2="blur" result="inv" />
+                <feFlood flood-color="#22160C" flood-opacity="0.28" result="col" />
+                <feComposite operator="in" in="col" in2="inv" result="inShadow" />
+                <feComposite operator="over" in="inShadow" in2="SourceGraphic" />
+              </filter>
+
+              <!-- ===== Soft Rolled Edge Pillow Bevel (Apple/Hand-Sanded Tactile Feel) ===== -->
+              <!-- Replaces harsh plastic specular with a silky, velvety rounded edge roll-off -->
+              <filter id="softPillowBevel" x="-10%" y="-10%" width="120%" height="120%">
+                <!-- Top-left soft sky catchlight on the rounded chamfer -->
+                <feOffset in="SourceAlpha" dx="0.025" dy="0.055" result="offTop" />
+                <feGaussianBlur in="offTop" stdDeviation="0.055" result="blurTop" />
+                <feComposite in="SourceAlpha" in2="blurTop" operator="out" result="rimTop" />
+                <feFlood flood-color="#FFFDF8" flood-opacity="0.42" result="colTop" />
+                <feComposite in="colTop" in2="rimTop" operator="in" result="hlTop" />
+
+                <!-- Bottom-right gentle warm roll-off shadow on lower chamfer -->
+                <feOffset in="SourceAlpha" dx="-0.02" dy="-0.05" result="offBot" />
+                <feGaussianBlur in="offBot" stdDeviation="0.065" result="blurBot" />
+                <feComposite in="SourceAlpha" in2="blurBot" operator="out" result="rimBot" />
+                <feFlood flood-color="#261A10" flood-opacity="0.20" result="colBot" />
+                <feComposite in="colBot" in2="rimBot" operator="in" result="shBot" />
+
+                <feMerge>
+                  <feMergeNode in="SourceGraphic" />
+                  <feMergeNode in="hlTop" />
+                  <feMergeNode in="shBot" />
+                </feMerge>
+              </filter>
+
+              <!-- Ultra-subtle matte skylight falloff (NO harsh plastic shine!) -->
+              <linearGradient id="matteSkylight" x1="12%" y1="0%" x2="88%" y2="100%">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11" />
+                <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.0" />
+                <stop offset="100%" stop-color="#1A120A" stop-opacity="0.08" />
+              </linearGradient>
+
+              <!-- ===== 4 Authentic Tactile Surface Micro-Textures ===== -->
+              <!-- 1. Hand-Sanded Organic Wood Grain (原木手磨) -->
+              <pattern id="texTimber" width="3.2" height="3.2" patternUnits="userSpaceOnUse" patternTransform="rotate(18)">
+                <path d="M0 0.25 Q1.6 0.40 3.2 0.25 M0 0.85 Q1.4 0.68 3.2 0.85 M0 1.48 Q1.8 1.66 3.2 1.48 M0 2.15 Q1.5 1.98 3.2 2.15 M0 2.78 Q1.7 2.94 3.2 2.78"
+                      fill="none" stroke="#3B2310" stroke-width="0.048" opacity="0.09" />
+                <path d="M0 0.55 Q1.6 0.64 3.2 0.55 M0 1.18 Q1.5 1.08 3.2 1.18 M0 1.82 Q1.7 1.94 3.2 1.82 M0 2.48 Q1.4 2.36 3.2 2.48"
+                      fill="none" stroke="#FFF6E8" stroke-width="0.036" opacity="0.09" />
+                <circle cx="0.7" cy="0.6" r="0.022" fill="#3B2310" opacity="0.06" />
+                <circle cx="2.1" cy="1.7" r="0.018" fill="#3B2310" opacity="0.05" />
+                <circle cx="1.4" cy="2.6" r="0.020" fill="#FFF6E8" opacity="0.07" />
+              </pattern>
+
+              <!-- 2. Matte Kiln Ceramic / Stoneware Speckles (天青瓷釉) -->
+              <pattern id="texCeramic" width="2.4" height="2.4" patternUnits="userSpaceOnUse">
+                <circle cx="0.32" cy="0.44" r="0.026" fill="#3E352E" opacity="0.13" />
+                <circle cx="1.15" cy="0.28" r="0.018" fill="#FFFFFF" opacity="0.16" />
+                <circle cx="1.86" cy="0.72" r="0.024" fill="#4A3E35" opacity="0.11" />
+                <circle cx="0.68" cy="1.26" r="0.019" fill="#FFFFFF" opacity="0.14" />
+                <circle cx="1.52" cy="1.44" r="0.028" fill="#3E352E" opacity="0.12" />
+                <circle cx="2.14" cy="1.82" r="0.018" fill="#4A3E35" opacity="0.10" />
+                <circle cx="0.45" cy="2.05" r="0.022" fill="#3E352E" opacity="0.11" />
+                <circle cx="1.22" cy="2.18" r="0.020" fill="#FFFFFF" opacity="0.15" />
+                <circle cx="2.02" cy="0.22" r="0.016" fill="#FFFFFF" opacity="0.12" />
+              </pattern>
+
+              <!-- 3. Apple Bead-Blasted Frosted / Soft-Touch Silicone Micro-Grain (磨砂柔感) -->
+              <pattern id="texFrosted" width="1.2" height="1.2" patternUnits="userSpaceOnUse">
+                <circle cx="0.18" cy="0.22" r="0.014" fill="#FFFFFF" opacity="0.14" />
+                <circle cx="0.55" cy="0.16" r="0.013" fill="#000000" opacity="0.06" />
+                <circle cx="0.92" cy="0.34" r="0.015" fill="#FFFFFF" opacity="0.12" />
+                <circle cx="0.34" cy="0.64" r="0.013" fill="#000000" opacity="0.055" />
+                <circle cx="0.76" cy="0.68" r="0.014" fill="#FFFFFF" opacity="0.13" />
+                <circle cx="1.08" cy="0.88" r="0.013" fill="#000000" opacity="0.06" />
+                <circle cx="0.22" cy="1.02" r="0.014" fill="#FFFFFF" opacity="0.12" />
+                <circle cx="0.62" cy="1.05" r="0.014" fill="#000000" opacity="0.05" />
+              </pattern>
+
+              <!-- 4. Honed Natural Slate & Mineral Veins (砚石夜光) -->
+              <pattern id="texSlate" width="3.6" height="3.6" patternUnits="userSpaceOnUse" patternTransform="rotate(-22)">
+                <path d="M0 0.6 C1.1 0.85 2.4 0.35 3.6 0.72 M0 2.1 C1.3 1.8 2.2 2.45 3.6 2.05"
+                      fill="none" stroke="#FFF4DC" stroke-width="0.032" opacity="0.08" />
+                <path d="M0 1.4 C1.5 1.6 2.1 1.15 3.6 1.45 M0 3.0 C1.2 2.85 2.6 3.25 3.6 2.95"
+                      fill="none" stroke="#090D16" stroke-width="0.042" opacity="0.10" />
+                <circle cx="0.9" cy="1.1" r="0.022" fill="#FFF4DC" opacity="0.09" />
+                <circle cx="2.6" cy="2.6" r="0.024" fill="#FFF4DC" opacity="0.08" />
+              </pattern>
+
+              <!-- Arrowhead marker for guided next-step hint -->
+              <marker id="hintArrowHead" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse">
+                <path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 z" fill="var(--accent)" />
+              </marker>
+            </defs>
+
+            <!-- Subtle craft mat dot grid -->
+            <rect id="gridRect" x="-16" y="-12" width="32" height="24" fill="url(#dotGrid)" opacity="0.42" pointer-events="none" />
+
+            <!-- Softly milled holding wells (adaptive landscape left/right vs. portrait bottom) -->
+            <g id="trayGuides" pointer-events="none">
+              <rect class="tray-well" x="-9.65" y="-5.35" width="4.75" height="10.7" rx="0.68" />
+              <rect class="tray-well" x="4.9" y="-5.35" width="4.75" height="10.7" rx="0.68" />
+            </g>
+
+            <!-- Softly Milled Target Silhouette Recess -->
+            <g id="silhouetteLayer" pointer-events="none"></g>
+
+            <!-- Progressive Hint Target Layer -->
+            <g id="hintLayer" pointer-events="none"></g>
+
+            <!-- Magnetic Snap Ghost Preview Layer -->
+            <g id="snapGhostLayer" pointer-events="none"></g>
+
+            <!-- 4-Pass Soft Physical 3D Tangram Blocks -->
+            <g id="pieceShadowsLayer" pointer-events="none"></g>
+            <g id="pieceWallsLayer" pointer-events="none"></g>
+            <g id="pieceTopsLayer"></g>
+            <g id="livingArtLayer" pointer-events="none"></g>
+            <g id="pieceFloatLayer"></g>
+
+            <!-- Guided Hint Animated Arrow Layer -->
+            <g id="hintGuideLayer" pointer-events="none"></g>
+
+            <!-- Selected Piece Rotation Ring & Click-to-Rotate Handle Layer -->
+            <g id="gizmoLayer"></g>
+          </svg>
+
+          <!-- Unified Board FX Canvas -->
+          <canvas id="fxCanvas" class="fx-canvas"></canvas>
+
+          <!-- Guided Next-Step Hint Banner -->
+          <div class="hint-banner hidden" id="hintBanner" role="status" aria-live="polite">
+            <span class="hint-swatch" id="hintSwatch"></span>
+            <div class="hint-banner-text">
+              <strong id="hintStepTitle">下一步提示</strong>
+              <span id="hintStepDesc">将板块移至虚线位置</span>
+            </div>
+            <div class="hint-banner-actions">
+              <button class="hint-mini-btn" id="btnHintNext" title="切换提示另一块板">换一块</button>
+              <button class="hint-mini-btn primary" id="btnHintApply" title="自动将这一块摆放到目标位置">帮我摆好</button>
+              <button class="hint-mini-close" id="btnHintClose" aria-label="关闭提示" title="关闭提示">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Toast Notification -->
+          <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+          <!-- Subtle First-Time Onboarding Pill -->
+          <div class="onboarding-pill hidden" id="onboardingPill" aria-live="polite">
+            <span class="onboard-dot"></span>
+            <span>按住任意拼块拖入中央凹槽，单击外圈圆环图标即可顺转 45°</span>
+          </div>
+
+          <!-- Floating Admire Bar (shown when admiring completed living animated figure) -->
+          <div class="admire-bar hidden" id="admireBar">
+            <span id="admireCaption">「经典正方形」已点亮赋色</span>
+            <button class="hint-mini-btn primary" id="btnAdmireContinue">继续 →</button>
+          </div>
+
+          <!-- Selected Piece Info Chip -->
+          <div class="piece-chip hidden" id="pieceChip">
+            <span class="piece-chip-dot" id="pieceChipDot"></span>
+            <span id="pieceChipName">大三角·甲</span>
+            <span class="piece-chip-angle" id="pieceChipAngle">0°</span>
+          </div>
+
+          <!-- Floating Bottom Tactile Action Dock (Bespoke Minimalist Icons) -->
+          <div class="action-dock" role="toolbar" aria-label="拼图控制">
+            <button class="dock-btn" id="btnRotCCW" title="逆时针旋转 45° (Q / ←)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9" />
+                <polyline points="4.5 4.5 4.5 9 9 9" />
+              </svg>
+              <span>左转</span>
+            </button>
+            <button class="dock-btn" id="btnRotCW" title="顺时针旋转 45° (E / → / 点击旋转图标)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9" />
+                <polyline points="19.5 4.5 19.5 9 15 9" />
+              </svg>
+              <span>右转</span>
+            </button>
+            <button class="dock-btn" id="btnFlip" title="水平翻转 (F / 空格 / 双击)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 5L4 12l5 7V5z" />
+                <path d="M15 5l5 7-5 7V5z" opacity="0.45" />
+                <line x1="12" y1="3.5" x2="12" y2="20.5" stroke-dasharray="2 2.4" />
+              </svg>
+              <span>翻转</span>
+            </button>
+
+            <div class="dock-divider"></div>
+
+            <button class="dock-btn" id="btnUndo" title="撤销上一步 (Z / Ctrl+Z)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 14 4 9 9 4" />
+                <path d="M20 19v-5a5 5 0 0 0-5-5H4.5" />
+              </svg>
+              <span>撤销</span>
+            </button>
+            <button class="dock-btn" id="btnReset" title="重新摆放所有板块">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 11a8 8 0 0 0-14.2-4.8L3.5 8.5" />
+                <polyline points="3.5 4 3.5 8.5 8 8.5" />
+                <path d="M4 13a8 8 0 0 0 14.2 4.8l2.3-2.3" />
+                <polyline points="20.5 20 20.5 15.5 16 15.5" />
+              </svg>
+              <span>重置</span>
+            </button>
+
+            <!-- Puzzle / Endless Mode Only -->
+            <button class="dock-btn accent-btn" id="btnHint" title="提示下一步该放哪块及目标位置 (H)">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.5 18h5" />
+                <path d="M10.5 21h3" />
+                <path d="M12 3a6.5 6.5 0 0 0-4 11.6c.7.6 1.1 1.4 1.2 2.4h5.6c.1-1 .5-1.8 1.2-2.4A6.5 6.5 0 0 0 12 3z" />
+              </svg>
+              <span>下一步提示</span>
+            </button>
+
+            <!-- Sandbox Mode Only -->
+            <button class="dock-btn accent-btn hidden" id="btnSaveCustom" title="将当前造型保存为可游玩关卡">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                <polyline points="17 21 17 13 7 13 7 21" />
+                <polyline points="7 3 7 8 14 8" />
+              </svg>
+              <span>存为关卡</span>
+            </button>
+            <button class="dock-btn hidden" id="btnExportPng" title="导出高清 PNG 作品图">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>导出图片</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Victory Celebration Modal -->
+  <div class="modal-backdrop hidden" id="victoryModal" role="dialog" aria-modal="true" aria-labelledby="victoryTitle">
+    <div class="modal-card victory-card">
+      <div class="victory-ribbon" id="victoryRibbon">第 1 关 通关</div>
+      <div class="victory-stars" id="victoryStars">
+        <span class="v-star" data-star="1">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2.4l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.21l-5.8 3.05 1.11-6.46-4.7-4.58 6.49-.94L12 2.4z" />
+          </svg>
+        </span>
+        <span class="v-star" data-star="2">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2.4l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.21l-5.8 3.05 1.11-6.46-4.7-4.58 6.49-.94L12 2.4z" />
+          </svg>
+        </span>
+        <span class="v-star" data-star="3">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2.4l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.21l-5.8 3.05 1.11-6.46-4.7-4.58 6.49-.94L12 2.4z" />
+          </svg>
+        </span>
+      </div>
+      <h3 id="victoryTitle">巧思天成</h3>
+      <p class="victory-desc" id="victoryDesc">你成功拼出了「经典正方形」</p>
+
+      <div class="victory-xp-box">
+        <div class="victory-xp-row">
+          <span id="victoryRankLabel">初学巧童 Lv.1</span>
+          <strong class="xp-gain" id="victoryXpGain">+120 经验</strong>
+        </div>
+        <div class="victory-xp-track">
+          <div class="victory-xp-fill" id="victoryXpBar" style="width: 30%"></div>
+        </div>
+      </div>
+
+      <div class="victory-stats">
+        <div class="stat-box">
+          <span class="stat-label">本关用时</span>
+          <strong id="victoryTime">00:18</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label" id="victoryStat2Label">使用提示</span>
+          <strong id="victoryHints">0 次</strong>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn secondary" id="btnVictoryAdmire">欣赏动态图</button>
+        <button class="btn secondary" id="btnVictoryMap">关卡地图</button>
+        <button class="btn secondary" id="btnVictoryReplay">重玩</button>
+        <button class="btn primary glow" id="btnVictoryNext">下一关</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Custom Puzzle Modal -->
+  <div class="modal-backdrop hidden" id="saveCustomModal" role="dialog" aria-modal="true" aria-labelledby="saveCustomTitle">
+    <div class="modal-card">
+      <h3 id="saveCustomTitle">保存为自创关卡</h3>
+      <p class="modal-desc">为你刚刚拼出的七巧板造型取个名字，之后可在「关卡地图 · 我的创意关卡」中随时挑战。</p>
+      <input type="text" id="customNameInput" class="text-input" placeholder="例如：小恐龙、蝴蝶、宝剑..." maxlength="16" />
+      <div class="modal-actions">
+        <button class="btn secondary" id="btnCancelSaveCustom">取消</button>
+        <button class="btn primary" id="btnConfirmSaveCustom">保存并试玩</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help & Shortcuts Modal -->
+  <div class="modal-backdrop hidden" id="helpModal" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="modal-card help-card">
+      <div class="modal-header-row">
+        <h3 id="helpTitle">玩法与快捷操作</h3>
+        <button class="hud-icon-btn" id="btnCloseHelp" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <ul class="help-list">
+        <li><strong>温润拿放与磁吸</strong>：按住任意拼块即可抬起拖动（触屏拖动时会自动略微上浮，避免手指遮挡），靠近凹槽边缘或其他拼块时自动磁吸。</li>
+        <li><strong>点击或拖拽旋转</strong>：选中拼块后，<strong>单击外圈旋转图标</strong>立即顺转 45°，按住拖拽可连续旋转；手机也可直接点击底部「左转 / 右转」按钮，电脑支持 <kbd>Q</kbd>/<kbd>E</kbd>、滚轮与右键。</li>
+        <li><strong>水平翻转</strong>：<strong>双击拼块</strong>或点击底部「翻转」按钮即可翻面（平行四边形常需翻面），电脑也支持 <kbd>F</kbd> / <kbd>空格</kbd>。</li>
+        <li><strong>下一步智能提示</strong>：点击「提示」（或 <kbd>H</kbd>）随时指引下一块该如何旋转及摆放，支持「换一块」与「帮我摆好」。</li>
+        <li><strong>四种手工材质</strong>：顶部可随时切换「原木 / 瓷釉 / 柔砂 / 砚石」四种真实质感与桌面光影。</li>
+      </ul>
+      <div class="modal-actions">
+        <button class="btn primary" id="btnGotIt">开始拼图</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
