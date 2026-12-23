@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#F7F3EC" id="metaThemeColor" />
   <title>木韵七巧 · 立体手工拼图</title>
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=20261223b" />
 </head>
 <body data-theme="timber">
   <!-- Bespoke photographic scenic background layer -->
@@ -352,12 +352,12 @@
                 <feGaussianBlur stdDeviation="0.42" />
               </filter>
 
-              <!-- Soft CNC-milled wooden tray cavity inner shadow -->
+              <!-- Soft CNC-milled wooden tray cavity inner shadow (sculpted depth) -->
               <filter id="milledRecessFilter" x="-15%" y="-15%" width="130%" height="130%">
-                <feOffset dx="0.045" dy="0.11" />
-                <feGaussianBlur stdDeviation="0.14" result="blur" />
+                <feOffset dx="0.06" dy="0.14" />
+                <feGaussianBlur stdDeviation="0.16" result="blur" />
                 <feComposite operator="out" in="SourceGraphic" in2="blur" result="inv" />
-                <feFlood flood-color="#22160C" flood-opacity="0.28" result="col" />
+                <feFlood flood-color="#1E130A" flood-opacity="0.34" result="col" />
                 <feComposite operator="in" in="col" in2="inv" result="inShadow" />
                 <feComposite operator="over" in="inShadow" in2="SourceGraphic" />
               </filter>
@@ -693,6 +693,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=20261223b"></script>
 </body>
 </html>

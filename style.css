@@ -342,6 +342,10 @@ body[data-theme="slate"] .scene-bg-layer {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
+.hud-icon-btn:active {
+  transform: scale(0.91);
+}
+
 .hud-icon-btn.muted {
   opacity: 0.42;
 }
@@ -360,14 +364,18 @@ body[data-theme="slate"] .scene-bg-layer {
   padding: 7px 14px 7px 10px;
   border-radius: 999px;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: transform 0.09s ease, background 0.18s ease;
   white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 .hud-back-btn:hover {
   background: var(--surface-solid);
   transform: translateY(-1px);
+}
+
+.hud-back-btn:active {
+  transform: scale(0.94);
 }
 
 .game-btn {
@@ -876,10 +884,13 @@ body[data-theme="slate"] .scene-bg-layer {
   padding: 7px 12px;
   border-radius: 999px;
   background: var(--surface-glass);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.04),
+    0 10px 26px rgba(0, 0, 0, 0.06);
   flex-shrink: 0;
   flex-wrap: nowrap;
 }
@@ -954,16 +965,29 @@ body[data-theme="slate"] .scene-bg-layer {
   font-weight: 700;
 }
 
+.hud-stat.match-stat {
+  transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.hud-stat.match-stat.is-hot {
+  border-color: rgba(63, 138, 108, 0.42);
+  background: rgba(63, 138, 108, 0.11);
+  box-shadow: 0 0 0 2px rgba(63, 138, 108, 0.12);
+}
+
 .match-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--text-muted);
-  transition: background 0.25s ease;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
 }
 
 .match-dot.warm { background: var(--gold); }
-.match-dot.hot { background: var(--success); }
+.match-dot.hot {
+  background: var(--success);
+  box-shadow: 0 0 6px rgba(63, 138, 108, 0.65);
+}
 
 .mini-match-bar {
   width: 44px;
@@ -1071,7 +1095,16 @@ body[data-theme="slate"] .board-inner {
 .tray-well {
   fill: var(--well-fill);
   stroke: var(--well-stroke);
-  stroke-width: 0.036;
+  stroke-width: 0.042;
+}
+
+.tray-well-label {
+  fill: var(--text-muted);
+  font-size: 0.34px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
 }
 
 /* Tactile Block Interactions */
@@ -1143,12 +1176,29 @@ body[data-theme="slate"] .board-inner {
 }
 
 .snap-ghost {
-  fill: rgba(63, 138, 108, 0.13);
-  stroke: rgba(63, 138, 108, 0.72);
-  stroke-width: 0.065;
-  stroke-dasharray: 0.18 0.14;
+  fill: rgba(63, 138, 108, 0.15);
+  stroke: rgba(63, 138, 108, 0.78);
+  stroke-width: 0.068;
+  stroke-dasharray: 0.20 0.13;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+
+.snap-ghost.snap-tier-1 {
+  fill: rgba(63, 138, 108, 0.22);
+  stroke: rgba(63, 138, 108, 0.94);
+  stroke-width: 0.082;
+  stroke-dasharray: none;
+}
+
+.snap-anchor-ring {
+  fill: rgba(63, 138, 108, 0.20);
+  stroke: rgba(63, 138, 108, 0.85);
+  stroke-width: 0.036;
+}
+
+.snap-anchor-dot {
+  fill: #3F8A6C;
 }
 
 /* Minimalist Rotation Ring & Click-to-Rotate Handle */
@@ -1364,10 +1414,13 @@ body[data-theme="slate"] .board-inner {
   padding: 5px 8px;
   border-radius: 999px;
   background: var(--surface-glass);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 12px 30px rgba(0, 0, 0, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 4px 12px rgba(0, 0, 0, 0.06),
+    0 14px 34px rgba(0, 0, 0, 0.11);
   z-index: 18;
   max-width: calc(100% - 20px);
 }
@@ -1385,7 +1438,7 @@ body[data-theme="slate"] .board-inner {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.16s ease;
+  transition: transform 0.09s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .dock-btn:hover:not(:disabled) {
@@ -1393,7 +1446,8 @@ body[data-theme="slate"] .board-inner {
 }
 
 .dock-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.92);
+  background: var(--border-subtle);
 }
 
 .dock-btn:disabled {

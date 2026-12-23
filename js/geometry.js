@@ -376,22 +376,24 @@ export function extractSnapPoints(polygons, includeMidpoints = true) {
 }
 
 /**
- * Extract outer boundary vertices of a puzzle silhouette (points on edges that are NOT
- * completely covered by an opposite shared edge of another solution piece).
- * Also returns outer edges so magnetic snapping only uses visibly exposed silhouette geometry.
+ * Extract outer boundary vertices, midpoints, and outer boundary edges of a puzzle silhouette.
+ * Only exposes visibly external silhouette geometry so magnetic snapping feels crisp & natural.
  */
 export function extractSilhouetteSnapFeatures(solutionPolys) {
-  // Collect all unique vertices and sample boundary segments.
-  // For magnetic feel without giving away hidden interior seams, prioritize vertices that sit on the outer hull/boundary.
   const boundaryPoints = [];
-  const addUnique = (x, y) => {
+  const boundaryEdges = [];
+
+  const addUniquePt = (x, y, weight = 1.0) => {
     for (const p of boundaryPoints) {
-      if (Math.hypot(p.x - x, p.y - y) < 1e-3) return;
+      if (Math.hypot(p.x - x, p.y - y) < 1e-3) {
+        p.weight = Math.max(p.weight, weight);
+        return;
+      }
     }
-    boundaryPoints.push({ x, y, weight: 1.0 });
+    boundaryPoints.push({ x, y, weight });
   };
 
-  // A point is on the outer boundary if a small circle around it isn't 100% covered by the 7 polygons.
+  // A point is on the outer boundary if a small ring around it isn't 100% covered by the 7 polygons.
   const isBoundaryPoint = (px, py) => {
     const r = 0.04;
     const samples = 12;
@@ -413,27 +415,48 @@ export function extractSilhouetteSnapFeatures(solutionPolys) {
 
   for (const poly of solutionPolys) {
     for (let i = 0; i < poly.length; i++) {
-      const [x1, y1] = poly[i];
-      const [x2, y2] = poly[(i + 1) % poly.length];
-      if (isBoundaryPoint(x1, y1)) addUnique(x1, y1);
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const [x1, y1] = a;
+      const [x2, y2] = b;
+      if (isBoundaryPoint(x1, y1)) addUniquePt(x1, y1, 1.0);
       const mx = (x1 + x2) * 0.5;
       const my = (y1 + y2) * 0.5;
-      if (isBoundaryPoint(mx, my)) addUnique(mx, my);
+      if (isBoundaryPoint(mx, my)) {
+        addUniquePt(mx, my, 0.85);
+        boundaryEdges.push([a, b]);
+      }
     }
   }
 
-  return boundaryPoints;
+  return { points: boundaryPoints, edges: boundaryEdges };
 }
 
 /**
- * Compute magnetic snap offset (dx, dy) for an active piece against neighbor pieces and silhouette boundary.
- * Rejects snaps that would cause deep overlap with another placed piece.
+ * Helper: check if piece at (0,0,rot,flip) matches slot at (0,0,slot.rot,slot.flip) geometrically.
+ */
+export function pieceMatchesSlotOrientation(pieceId, rot, flip, slot) {
+  const def = PIECE_MAP[pieceId];
+  if (!def || PIECE_MAP[slot.id]?.type !== def.type) return false;
+  const pv = getWorldVertices(pieceId, 0, 0, rot, flip);
+  const sv = getWorldVertices(slot.id, 0, 0, slot.rot, slot.flip);
+  return polygonIntersectionArea(pv, sv) >= def.area * 0.96;
+}
+
+/**
+ * 3-Tier Magnetic Snapping Engine:
+ *   Tier 1: Dynamic solution slot lock (highest pull when piece orientation matches an open slot)
+ *   Tier 2: Vertex-to-vertex & midpoint-to-vertex snap against neighbors + silhouette outer boundary
+ *   Tier 3: Flush edge-to-edge alignment against parallel neighbor or silhouette walls
+ * Strictly rejects any snap candidate that causes noticeable overlap with other placed pieces.
  */
 export function computeMagneticSnap(
   activePiece,
   otherPieces,
-  silhouetteSnapPts = [],
-  threshold = 0.28
+  silhouetteFeatures = null,
+  threshold = 0.48,
+  dynamicSlots = null,
+  slotThreshold = 0.66
 ) {
   const activeVerts = getWorldVertices(
     activePiece.id,
@@ -442,6 +465,19 @@ export function computeMagneticSnap(
     activePiece.rot,
     activePiece.flip
   );
+
+  // Support both legacy array and new { points, edges } shape
+  const silPoints = Array.isArray(silhouetteFeatures)
+    ? silhouetteFeatures
+    : silhouetteFeatures?.points || [];
+  const silEdges = Array.isArray(silhouetteFeatures)
+    ? []
+    : silhouetteFeatures?.edges || [];
+
+  const otherPolys = otherPieces.map((p) =>
+    getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
+  );
+  const otherSnapPts = extractSnapPoints(otherPolys, true);
 
   // Build active snap anchors (vertices + edge midpoints)
   const activeAnchors = [];
@@ -452,184 +488,549 @@ export function computeMagneticSnap(
     activeAnchors.push({ x: (x1 + x2) * 0.5, y: (y1 + y2) * 0.5, isVertex: false });
   }
 
-  const otherPolys = otherPieces.map((p) =>
-    getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
-  );
-  const otherSnapPts = extractSnapPoints(otherPolys, true);
-
   const candidates = [];
 
-  // 1. Snap to other pieces' vertices/midpoints
-  for (const a of activeAnchors) {
-    for (const t of otherSnapPts) {
-      if (!a.isVertex && t.weight < 1.0) continue; // avoid midpoint-to-midpoint jitter
-      const dx = t.x - a.x;
-      const dy = t.y - a.y;
+  // ---- Tier 1: Dynamic solution slot magnetic lock ----
+  if (dynamicSlots && dynamicSlots.length > 0) {
+    const activeType = PIECE_MAP[activePiece.id].type;
+    for (const slot of dynamicSlots) {
+      if (PIECE_MAP[slot.id]?.type !== activeType) continue;
+      if (!pieceMatchesSlotOrientation(activePiece.id, activePiece.rot, activePiece.flip, slot)) {
+        continue;
+      }
+      const dx = slot.x - activePiece.x;
+      const dy = slot.y - activePiece.y;
       const dist = Math.hypot(dx, dy);
-      if (dist <= threshold) {
-        candidates.push({ dx, dy, dist, priority: a.isVertex && t.weight >= 1 ? 0 : 0.05 });
+      if (dist <= slotThreshold) {
+        candidates.push({
+          dx,
+          dy,
+          dist,
+          score: dist * 0.68 - 0.22,
+          tier: 1,
+          anchors: [[slot.x, slot.y]],
+        });
       }
     }
   }
 
-  // 2. Snap to visible silhouette outer boundary vertices/midpoints
+  // ---- Tier 2A: Vertex/midpoint snap to other placed pieces ----
   for (const a of activeAnchors) {
-    if (!a.isVertex) continue;
-    for (const t of silhouetteSnapPts) {
+    for (const t of otherSnapPts) {
+      if (!a.isVertex && t.weight < 1.0) continue;
       const dx = t.x - a.x;
       const dy = t.y - a.y;
       const dist = Math.hypot(dx, dy);
       if (dist <= threshold) {
-        candidates.push({ dx, dy, dist, priority: 0.02 });
+        const prio = a.isVertex && t.weight >= 1 ? 0 : 0.06;
+        candidates.push({
+          dx,
+          dy,
+          dist,
+          score: dist + prio,
+          tier: 2,
+          anchors: [[t.x, t.y]],
+        });
       }
+    }
+  }
+
+  // ---- Tier 2B: Vertex snap to visible silhouette outer boundary ----
+  for (const a of activeAnchors) {
+    if (!a.isVertex) continue;
+    for (const t of silPoints) {
+      const dx = t.x - a.x;
+      const dy = t.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= threshold) {
+        candidates.push({
+          dx,
+          dy,
+          dist,
+          score: dist + (t.weight >= 1 ? 0.01 : 0.05),
+          tier: 2,
+          anchors: [[t.x, t.y]],
+        });
+      }
+    }
+  }
+
+  // ---- Tier 3: Flush edge-to-edge magnetic slide against neighbor & silhouette edges ----
+  const edgeThreshold = threshold * 0.72;
+  const allTargetEdges = [...silEdges];
+  for (const poly of otherPolys) {
+    for (let j = 0; j < poly.length; j++) {
+      allTargetEdges.push([poly[j], poly[(j + 1) % poly.length]]);
+    }
+  }
+
+  for (let i = 0; i < activeVerts.length; i++) {
+    const a1 = activeVerts[i];
+    const a2 = activeVerts[(i + 1) % activeVerts.length];
+    const ux = a2[0] - a1[0];
+    const uy = a2[1] - a1[1];
+    const uLen = Math.hypot(ux, uy);
+    if (uLen < 1e-6) continue;
+    const tx = ux / uLen;
+    const ty = uy / uLen;
+    const nx = -ty;
+    const ny = tx;
+
+    for (const [b1, b2] of allTargetEdges) {
+      const vx = b2[0] - b1[0];
+      const vy = b2[1] - b1[1];
+      const vLen = Math.hypot(vx, vy);
+      if (vLen < 1e-6) continue;
+      // Parallel / anti-parallel test
+      const cross = Math.abs((ux * vy - uy * vx) / (uLen * vLen));
+      if (cross > 0.02) continue;
+
+      // Signed perpendicular distance from a1 to line(b1, b2)
+      const perp = (b1[0] - a1[0]) * nx + (b1[1] - a1[1]) * ny;
+      const absPerp = Math.abs(perp);
+      if (absPerp > edgeThreshold) continue;
+
+      // Check tangential overlap of the two segments along (tx, ty)
+      const aMin = 0;
+      const aMax = uLen;
+      const pB1 = (b1[0] - a1[0]) * tx + (b1[1] - a1[1]) * ty;
+      const pB2 = (b2[0] - a1[0]) * tx + (b2[1] - a1[1]) * ty;
+      const bMin = Math.min(pB1, pB2);
+      const bMax = Math.max(pB1, pB2);
+      const overlapLen = Math.min(aMax, bMax) - Math.max(aMin, bMin);
+      if (overlapLen < 0.35) continue;
+
+      const dx = nx * perp;
+      const dy = ny * perp;
+      const midT = (Math.max(aMin, bMin) + Math.min(aMax, bMax)) * 0.5;
+      const anchor = [a1[0] + dx + tx * midT, a1[1] + dy + ty * midT];
+
+      candidates.push({
+        dx,
+        dy,
+        dist: absPerp,
+        score: absPerp + 0.08,
+        tier: 3,
+        anchors: [anchor],
+      });
     }
   }
 
   if (candidates.length === 0) {
-    return { snapped: false, dx: 0, dy: 0 };
+    return { snapped: false, dx: 0, dy: 0, tier: 0, anchors: [] };
   }
 
-  // Sort by combined score (prefer closest and vertex-to-vertex)
-  candidates.sort((a, b) => a.dist + a.priority - (b.dist + b.priority));
+  candidates.sort((a, b) => a.score - b.score);
 
-  // Pick the first candidate that doesn't create significant overlap with other pieces
   for (const c of candidates) {
     const shifted = activeVerts.map(([vx, vy]) => [vx + c.dx, vy + c.dy]);
     let overlaps = false;
     for (const other of otherPolys) {
-      if (polygonIntersectionArea(shifted, other) > 0.12) {
+      if (polygonIntersectionArea(shifted, other) > 0.055) {
         overlaps = true;
         break;
       }
     }
     if (!overlaps) {
-      return { snapped: true, dx: c.dx, dy: c.dy };
+      return {
+        snapped: true,
+        dx: c.dx,
+        dy: c.dy,
+        tier: c.tier,
+        anchors: c.anchors || [],
+      };
     }
   }
 
-  return { snapped: false, dx: 0, dy: 0 };
+  return { snapped: false, dx: 0, dy: 0, tier: 0, anchors: [] };
 }
 
 /**
- * Evaluate how closely the player's 7 pieces match the target silhouette.
- * Works for ANY valid arrangement (swapped triangles, alternative dissections, etc.).
- * Uses an offscreen 256x256 canvas for exact pixel IoU + exact polygon pairwise overlap check.
+ * Exact Euclidean puzzle progress evaluator (zero canvas rasterization lag, zero false victories!).
+ * Because the 7 solution pieces partition the target silhouette with zero overlap, the exact area
+ * of any player piece inside the target silhouette is the exact sum of its convex intersections
+ * with the 7 solution polygons. Works identically for ANY valid solution (rotated, mirrored,
+ * swapped triangles, or alternative internal dissections!).
  */
-let evalTargetCanvas = null;
-let evalPlayerCanvas = null;
-
 export function evaluatePuzzleProgress(playerPieces, solutionPieces) {
   if (!solutionPieces || solutionPieces.length === 0) {
-    return { iou: 0, coverage: 0, overlapArea: 0, solved: false, overlappingIds: new Set() };
+    return {
+      iou: 0,
+      coverage: 0,
+      overlapArea: 0,
+      maxPairOverlap: 0,
+      minPieceInsideRatio: 0,
+      pieceInsideRatios: {},
+      solved: false,
+      overlappingIds: new Set(),
+    };
   }
 
   const playerPolys = playerPieces.map((p) => ({
     id: p.id,
+    area: PIECE_MAP[p.id].area,
     verts: getWorldVertices(p.id, p.x, p.y, p.rot, p.flip),
   }));
 
-  // 1. Check exact pairwise overlaps among player pieces
+  const solPolys = solutionPieces.map((s) =>
+    getWorldVertices(s.id, s.x, s.y, s.rot, s.flip)
+  );
+
+  // 1. Exact pairwise overlap among player pieces
   let totalPairOverlap = 0;
+  let maxPairOverlap = 0;
   const overlappingIds = new Set();
   for (let i = 0; i < playerPolys.length; i++) {
     for (let j = i + 1; j < playerPolys.length; j++) {
       const area = polygonIntersectionArea(playerPolys[i].verts, playerPolys[j].verts);
-      if (area > 0.08) {
+      if (area > 1e-4) {
         totalPairOverlap += area;
+        if (area > maxPairOverlap) maxPairOverlap = area;
+      }
+      if (area > 0.05) {
         overlappingIds.add(playerPolys[i].id);
         overlappingIds.add(playerPolys[j].id);
       }
     }
   }
 
-  // 2. Rasterize silhouette & player union onto 256x256 offscreen canvases
-  const size = 256;
-  if (typeof document === 'undefined') {
-    return { iou: 0, coverage: 0, overlapArea: totalPairOverlap, solved: false, overlappingIds };
-  }
+  // 2. Exact per-piece inside-silhouette coverage
+  let sumInside = 0;
+  let minPieceInsideRatio = 1;
+  const pieceInsideRatios = {};
 
-  if (!evalTargetCanvas) {
-    evalTargetCanvas = document.createElement('canvas');
-    evalTargetCanvas.width = size;
-    evalTargetCanvas.height = size;
-    evalPlayerCanvas = document.createElement('canvas');
-    evalPlayerCanvas.width = size;
-    evalPlayerCanvas.height = size;
-  }
-
-  const solPolys = solutionPieces.map((p) =>
-    getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
-  );
-  const bbox = getBoundingBox(solPolys);
-  const pad = 1.5; // Extra margin around silhouette so protruding pieces are counted!
-  const span = Math.max(bbox.width, bbox.height) + pad * 2;
-  const scale = size / span;
-  const ox = size * 0.5 - bbox.cx * scale;
-  const oy = size * 0.5 - bbox.cy * scale;
-
-  const drawPolys = (ctx, polys) => {
-    ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 0.8;
-    for (const poly of polys) {
-      ctx.beginPath();
-      poly.forEach(([x, y], idx) => {
-        const sx = x * scale + ox;
-        const sy = y * scale + oy;
-        if (idx === 0) ctx.moveTo(sx, sy);
-        else ctx.lineTo(sx, sy);
-      });
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+  for (const pp of playerPolys) {
+    let inside = 0;
+    for (const sp of solPolys) {
+      inside += polygonIntersectionArea(pp.verts, sp);
     }
-  };
-
-  const tCtx = evalTargetCanvas.getContext('2d', { willReadFrequently: true });
-  const pCtx = evalPlayerCanvas.getContext('2d', { willReadFrequently: true });
-
-  drawPolys(tCtx, solPolys);
-  drawPolys(
-    pCtx,
-    playerPolys.map((p) => p.verts)
-  );
-
-  const tData = tCtx.getImageData(0, 0, size, size).data;
-  const pData = pCtx.getImageData(0, 0, size, size).data;
-
-  let targetPx = 0;
-  let playerPx = 0;
-  let interPx = 0;
-
-  for (let i = 3; i < tData.length; i += 4) {
-    const tOn = tData[i] > 127;
-    const pOn = pData[i] > 127;
-    if (tOn) targetPx++;
-    if (pOn) playerPx++;
-    if (tOn && pOn) interPx++;
+    inside = Math.min(pp.area, inside);
+    const ratio = inside / pp.area;
+    pieceInsideRatios[pp.id] = ratio;
+    if (ratio < minPieceInsideRatio) minPieceInsideRatio = ratio;
+    sumInside += inside;
   }
 
-  const unionPx = targetPx + playerPx - interPx;
-  const iou = unionPx > 0 ? interPx / unionPx : 0;
-  const coverage = targetPx > 0 ? interPx / targetPx : 0;
-  // Also account for any pieces dragged completely outside the evaluation canvas
-  // by checking union area ratio: if all 7 pieces are inside the canvas without overlap,
-  // playerPx should be close to targetPx.
-  const areaRatio = targetPx > 0 ? playerPx / targetPx : 0;
+  // Effective non-overlapping covered area inside silhouette
+  const effectiveCovered = Math.max(0, Math.min(TOTAL_AREA, sumInside - totalPairOverlap));
+  const outsideArea = Math.max(0, TOTAL_AREA - sumInside);
+  const unionArea = TOTAL_AREA + outsideArea;
+  const iou = unionArea > 0 ? effectiveCovered / unionArea : 0;
+  const coverage = effectiveCovered / TOTAL_AREA;
 
+  // Strict win criteria: EVERY single piece (including area-1 small triangles!) must sit >= 94.5%
+  // inside the silhouette, with near-zero overlap and >= 96.5% overall IoU.
   const solved =
-    iou >= 0.945 &&
-    coverage >= 0.955 &&
-    areaRatio >= 0.94 &&
-    totalPairOverlap < 0.35;
+    minPieceInsideRatio >= 0.945 &&
+    maxPairOverlap <= 0.055 &&
+    totalPairOverlap <= 0.14 &&
+    iou >= 0.965 &&
+    coverage >= 0.965;
 
   return {
     iou,
     coverage,
     overlapArea: totalPairOverlap,
+    maxPairOverlap,
+    minPieceInsideRatio,
+    pieceInsideRatios,
     solved,
     overlappingIds,
+  };
+}
+
+// ======================== Dynamic Symmetry & Exact-Cover Solver ========================
+
+/**
+ * Generate all distinct silhouette-preserving dihedral variants (rotations + horizontal reflection)
+ * of a puzzle's canonical solution. E.g. a square yields all 8 symmetric tilings; a symmetric
+ * house/heart/pine-tree/butterfly yields both original & left-right mirrored solutions!
+ */
+export function generateSymmetricSolutions(canonicalSolution) {
+  const basePolys = canonicalSolution.map((s) =>
+    getWorldVertices(s.id, s.x, s.y, s.rot, s.flip)
+  );
+  const bbox = getBoundingBox(basePolys);
+  const cx = bbox.cx;
+  const cy = bbox.cy;
+
+  const variants = [canonicalSolution];
+  const seenKeys = new Set();
+
+  const solKey = (sol) =>
+    sol
+      .map((s) => `${PIECE_MAP[s.id].type}:${s.x.toFixed(2)},${s.y.toFixed(2)},${Math.round(normalizeAngle(s.rot))},${s.flip ? 1 : 0}`)
+      .sort()
+      .join('|');
+
+  seenKeys.add(solKey(canonicalSolution));
+
+  for (const mirror of [false, true]) {
+    for (let deg = 0; deg < 360; deg += 45) {
+      if (!mirror && deg === 0) continue;
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+
+      const transformed = [];
+      let fitFailed = false;
+
+      for (const s of canonicalSolution) {
+        const verts = getWorldVertices(s.id, s.x, s.y, s.rot, s.flip);
+        let mapped = verts.map(([vx, vy]) => {
+          let lx = vx - cx;
+          let ly = vy - cy;
+          if (mirror) lx = -lx;
+          return [cx + lx * cos - ly * sin, cy + lx * sin + ly * cos];
+        });
+        if (mirror) mapped = mapped.reverse();
+        try {
+          transformed.push(fitPieceToVertices(s.id, mapped, 0.03));
+        } catch {
+          fitFailed = true;
+          break;
+        }
+      }
+      if (fitFailed || transformed.length !== 7) continue;
+
+      // Verify transformed solution covers >= 98.5% of the exact same silhouette
+      let inter = 0;
+      for (const tp of transformed) {
+        const tv = getWorldVertices(tp.id, tp.x, tp.y, tp.rot, tp.flip);
+        for (const bp of basePolys) {
+          inter += polygonIntersectionArea(tv, bp);
+        }
+      }
+      if (inter >= TOTAL_AREA * 0.985) {
+        const k = solKey(transformed);
+        if (!seenKeys.has(k)) {
+          seenKeys.add(k);
+          variants.push(transformed);
+        }
+      }
+    }
+  }
+
+  return variants;
+}
+
+/**
+ * Match player pieces against a candidate 7-piece solution, pairing identical piece types
+ * (large1/large2, small1/small2) optimally so swaps are always recognized cleanly.
+ */
+export function matchPiecesToSolution(playerPieces, solution) {
+  const typeOrder = ['large', 'medium', 'square', 'parallelogram', 'small'];
+  const allPairs = [];
+  let totalScore = 0;
+  let matchedCount = 0;
+
+  for (const type of typeOrder) {
+    const pList = playerPieces.filter((p) => PIECE_MAP[p.id].type === type);
+    const sList = solution.filter((s) => PIECE_MAP[s.id].type === type);
+    if (pList.length === 0 || sList.length === 0) continue;
+    const area = PIECE_MAP[pList[0].id].area;
+
+    const overlapRatio = (p, s) => {
+      const pv = getWorldVertices(p.id, p.x, p.y, p.rot, p.flip);
+      const sv = getWorldVertices(s.id, s.x, s.y, s.rot, s.flip);
+      return polygonIntersectionArea(pv, sv) / area;
+    };
+
+    let pairs;
+    if (pList.length === 2 && sList.length === 2) {
+      const r00 = overlapRatio(pList[0], sList[0]);
+      const r11 = overlapRatio(pList[1], sList[1]);
+      const r01 = overlapRatio(pList[0], sList[1]);
+      const r10 = overlapRatio(pList[1], sList[0]);
+      if (r01 + r10 > r00 + r11 + 1e-4) {
+        pairs = [
+          { pieceId: pList[0].id, targetSlot: sList[1], ratio: r01 },
+          { pieceId: pList[1].id, targetSlot: sList[0], ratio: r10 },
+        ];
+      } else {
+        pairs = [
+          { pieceId: pList[0].id, targetSlot: sList[0], ratio: r00 },
+          { pieceId: pList[1].id, targetSlot: sList[1], ratio: r11 },
+        ];
+      }
+    } else {
+      pairs = pList.map((p, i) => ({
+        pieceId: p.id,
+        targetSlot: sList[i],
+        ratio: overlapRatio(p, sList[i]),
+      }));
+    }
+
+    for (const pair of pairs) {
+      allPairs.push(pair);
+      totalScore += pair.ratio * area;
+      if (pair.ratio >= 0.88) matchedCount++;
+    }
+  }
+
+  return { pairs: allPairs, totalScore, matchedCount };
+}
+
+/**
+ * Dynamic exact-cover completion solver:
+ * When the player places valid non-overlapping pieces inside the silhouette in a creative
+ * arrangement that differs from every canonical dihedral symmetry (e.g. swapping square &
+ * parallelogram, or splitting medium into two small triangles), searches for a valid completion
+ * of the remaining unplaced pieces around the player's already-placed pieces!
+ */
+export function solveDynamicCompletion(playerPieces, canonicalSolution, symmetricSolutions = null) {
+  const variants = symmetricSolutions || generateSymmetricSolutions(canonicalSolution);
+  const solPolys = canonicalSolution.map((s) =>
+    getWorldVertices(s.id, s.x, s.y, s.rot, s.flip)
+  );
+
+  // 1. Evaluate all silhouette-preserving dihedral symmetries first (instant!)
+  let bestVariant = variants[0];
+  let bestMatch = matchPiecesToSolution(playerPieces, variants[0]);
+  for (let i = 1; i < variants.length; i++) {
+    const m = matchPiecesToSolution(playerPieces, variants[i]);
+    if (m.matchedCount > bestMatch.matchedCount || (m.matchedCount === bestMatch.matchedCount && m.totalScore > bestMatch.totalScore + 1e-3)) {
+      bestVariant = variants[i];
+      bestMatch = m;
+    }
+  }
+
+  // 2. Check which player pieces are validly seated inside the silhouette without overlapping each other
+  const validInside = [];
+  const insidePolys = [];
+  for (const p of playerPieces) {
+    const def = PIECE_MAP[p.id];
+    const verts = getWorldVertices(p.id, p.x, p.y, p.rot, p.flip);
+    let inside = 0;
+    for (const sp of solPolys) inside += polygonIntersectionArea(verts, sp);
+    if (inside / def.area < 0.92) continue;
+
+    let ov = false;
+    for (const existing of insidePolys) {
+      if (polygonIntersectionArea(verts, existing) > 0.06) {
+        ov = true;
+        break;
+      }
+    }
+    if (!ov) {
+      validInside.push(p);
+      insidePolys.push(verts);
+    }
+  }
+
+  // If the best dihedral symmetry already accounts for all validly seated player pieces, we're done!
+  if (validInside.length === 0 || bestMatch.matchedCount >= validInside.length) {
+    return {
+      solution: bestVariant,
+      pairs: bestMatch.pairs,
+      unplaced: bestMatch.pairs.filter((p) => p.ratio < 0.88),
+      validInsideIds: new Set(validInside.map((p) => p.id)),
+      isAlternate: false,
+      deadEnd: false,
+    };
+  }
+
+  // 3. Player built a valid partial placement outside canonical symmetries -> run fast exact-cover search!
+  const fixedIds = new Set(validInside.map((p) => p.id));
+  const remaining = playerPieces
+    .filter((p) => !fixedIds.has(p.id))
+    .sort((a, b) => PIECE_MAP[b.id].area - PIECE_MAP[a.id].area);
+
+  // Collect candidate anchor points from all solution vertices & midpoints + valid placed vertices
+  const anchorPts = extractSnapPoints([...solPolys, ...insidePolys], true);
+
+  const generatePlacements = (pieceId, occupiedPolys) => {
+    const def = PIECE_MAP[pieceId];
+    const flips = def.chiral ? [false, true] : [false];
+    const seen = new Set();
+    const out = [];
+
+    for (const flip of flips) {
+      for (let rot = 0; rot < 360; rot += 45) {
+        const localAtRot = getWorldVertices(pieceId, 0, 0, rot, flip);
+        for (const [lvx, lvy] of localAtRot) {
+          for (const ap of anchorPts) {
+            const cx = ap.x - lvx;
+            const cy = ap.y - lvy;
+            const key = `${Math.round(cx * 25)},${Math.round(cy * 25)},${rot},${flip ? 1 : 0}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+
+            const verts = getWorldVertices(pieceId, cx, cy, rot, flip);
+            let inside = 0;
+            for (const sp of solPolys) inside += polygonIntersectionArea(verts, sp);
+            if (inside < def.area * 0.955) continue;
+
+            let ov = false;
+            for (const occ of occupiedPolys) {
+              if (polygonIntersectionArea(verts, occ) > 0.05) {
+                ov = true;
+                break;
+              }
+            }
+            if (!ov) {
+              out.push({ id: pieceId, x: cx, y: cy, rot, flip, verts });
+            }
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  let nodesVisited = 0;
+  const MAX_NODES = 320;
+  let solvedPlacements = null;
+
+  const backtrack = (idx, chosen, occupiedPolys) => {
+    if (solvedPlacements || nodesVisited >= MAX_NODES) return;
+    if (idx === remaining.length) {
+      solvedPlacements = chosen;
+      return;
+    }
+    nodesVisited++;
+    const piece = remaining[idx];
+    const cands = generatePlacements(piece.id, occupiedPolys);
+    // Prefer candidates already close to the player's current piece
+    cands.sort((a, b) => Math.hypot(a.x - piece.x, a.y - piece.y) - Math.hypot(b.x - piece.x, b.y - piece.y));
+    const limit = Math.min(cands.length, 16);
+    for (let i = 0; i < limit; i++) {
+      const c = cands[i];
+      backtrack(
+        idx + 1,
+        [...chosen, { id: c.id, x: c.x, y: c.y, rot: c.rot, flip: c.flip }],
+        [...occupiedPolys, c.verts]
+      );
+      if (solvedPlacements) return;
+    }
+  };
+
+  backtrack(0, [], insidePolys);
+
+  if (solvedPlacements) {
+    const dynamicSol = [
+      ...validInside.map((p) => ({ id: p.id, x: p.x, y: p.y, rot: p.rot, flip: p.flip })),
+      ...solvedPlacements,
+    ];
+    const m = matchPiecesToSolution(playerPieces, dynamicSol);
+    return {
+      solution: dynamicSol,
+      pairs: m.pairs,
+      unplaced: m.pairs.filter((p) => p.ratio < 0.88),
+      validInsideIds: fixedIds,
+      isAlternate: true,
+      deadEnd: false,
+    };
+  }
+
+  // No completion exists with all currently placed inside pieces -> gently fall back to closest symmetry
+  return {
+    solution: bestVariant,
+    pairs: bestMatch.pairs,
+    unplaced: bestMatch.pairs.filter((p) => p.ratio < 0.88),
+    validInsideIds: fixedIds,
+    isAlternate: false,
+    deadEnd: validInside.length >= 2,
   };
 }
 

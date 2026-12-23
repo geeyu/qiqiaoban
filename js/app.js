@@ -18,7 +18,9 @@ import {
   extractSilhouetteSnapFeatures,
   computeMagneticSnap,
   evaluatePuzzleProgress,
-} from './geometry.js';
+  generateSymmetricSolutions,
+  solveDynamicCompletion,
+} from './geometry.js?v=20261223b';
 
 import {
   BUILTIN_LEVELS,
@@ -34,13 +36,13 @@ import {
   deleteCustomLevel,
 } from './levels.js';
 
-import { sound } from './audio.js';
+import { sound } from './audio.js?v=20261223b';
 import { AmbientScene, BoardFx } from './fx.js';
 import {
   COMPENDIUM_NOTES,
   getLivingPalette,
   createLivingIllustrationForLevel,
-} from './illustrations.js';
+} from './illustrations.js?v=20261223b';
 import {
   ACHIEVEMENTS,
   loadUnlockedAchievements,
@@ -54,7 +56,18 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const BLOCK_RADIUS = 0.115;
-const BLOCK_INSET = 0.025;
+const BLOCK_INSET = 0.024;
+
+// Precomputed local-space rounded paths (eliminates per-frame Bezier math during 60/120fps touch drag!)
+const LOCAL_PIECE_PATHS = Object.fromEntries(
+  PIECE_DEFS.map((def) => [
+    def.id,
+    {
+      normal: buildRoundedPolygonPath(getWorldVertices(def.id, 0, 0, 0, false), BLOCK_RADIUS, BLOCK_INSET),
+      flipped: buildRoundedPolygonPath(getWorldVertices(def.id, 0, 0, 0, true), BLOCK_RADIUS, BLOCK_INSET),
+    },
+  ])
+);
 
 // 4 Museum-Grade Tactile Matte Physical Materials (zero harsh shiny plastic)
 const PALETTES = {
@@ -154,15 +167,15 @@ const SCATTER_PRESET = {
   small2: { x: 8.3, y: 3.35, rot: 225, flip: false },
 };
 
-// Symmetrical, zero-overlap portrait mobile tray below the central puzzle zone (y: 5.35..11.17)
+// Symmetrical, zero-overlap portrait mobile tray below the central puzzle zone (y: 5.20..11.15)
 const PORTRAIT_SCATTER_PRESET = {
-  large1:        { x: -2.40, y: 6.45, rot: 225, flip: false },
-  large2:        { x:  2.40, y: 6.45, rot: 225, flip: false },
-  medium:        { x: -3.55, y: 9.20, rot: 45,  flip: false },
-  square:        { x: -1.05, y: 9.35, rot: 45,  flip: false },
-  parallelogram: { x:  1.45, y: 9.35, rot: 0,   flip: false },
-  small1:        { x:  3.95, y: 8.70, rot: 45,  flip: false },
-  small2:        { x:  3.95, y: 10.15, rot: 225, flip: false },
+  large1:        { x: -2.40, y: 6.62, rot: 225, flip: false },
+  large2:        { x:  2.40, y: 6.62, rot: 225, flip: false },
+  medium:        { x: -3.55, y: 9.32, rot: 45,  flip: false },
+  square:        { x: -1.05, y: 9.42, rot: 45,  flip: false },
+  parallelogram: { x:  1.45, y: 9.42, rot: 0,   flip: false },
+  small1:        { x:  3.95, y: 8.76, rot: 45,  flip: false },
+  small2:        { x:  3.95, y: 10.18, rot: 225, flip: false },
 };
 
 const BOARD_LAYOUTS = {
@@ -178,9 +191,9 @@ const BOARD_LAYOUTS = {
   portrait: {
     viewBox: '-5.65 -5.4 11.3 16.95',
     clampX: [-5.05, 5.05],
-    clampY: [-4.95, 10.65],
+    clampY: [-4.95, 10.75],
     trays: [
-      { x: -5.32, y: 5.35, width: 10.64, height: 5.82, rx: 0.68 },
+      { x: -5.32, y: 5.20, width: 10.64, height: 5.98, rx: 0.68 },
     ],
   },
 };
@@ -211,7 +224,16 @@ const state = {
   overlappingIds: new Set(),
   lockedPieceIds: new Set(),
   comboCount: 0,
-  silhouetteSnapPts: [],
+  silhouetteSnapPts: null,
+  symmetricSolutions: [],
+  dynamicSolution: [],
+  dynamicResult: null,
+
+  // Persistent 60/120fps SVG piece DOM pool (zero DOM teardown during drag!)
+  pieceDomPool: null,
+  piecePoolSig: '',
+  pendingMoveEvent: null,
+  moveRafId: 0,
 
   // Puzzle session state
   revealedHintIds: [],
@@ -502,6 +524,17 @@ function syncBoardLayout(allowReScatter = false) {
         rx: r.rx,
       })
     );
+  }
+  if (nextPortrait) {
+    const lbl = createSvgEl('text', {
+      x: '0',
+      y: '5.60',
+      'text-anchor': 'middle',
+      class: 'tray-well-label',
+      id: 'portraitTrayLabel',
+    });
+    lbl.textContent = '待拼七巧板 · 按住拖入上方凹槽';
+    dom.trayGuides.appendChild(lbl);
   }
 
   // Update onboarding guidance text for touch vs desktop
@@ -1162,6 +1195,9 @@ function beginPlayableStage(level, mode) {
     getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
   );
   state.silhouetteSnapPts = extractSilhouetteSnapFeatures(solPolys);
+  state.symmetricSolutions = generateSymmetricSolutions(level.solution);
+  state.dynamicSolution = level.solution;
+  state.dynamicResult = null;
 
   showScreen('game');
   dom.victoryModal.classList.add('hidden');
@@ -1174,12 +1210,13 @@ function beginPlayableStage(level, mode) {
   dom.onboardingPill.classList.toggle('hidden', solvedAny || level.id !== BUILTIN_LEVELS[0].id);
 
   initScatteredPieces(true);
+  refreshDynamicSolution();
   startTimer();
   updateGameHudUI();
   renderSilhouette();
   renderHints();
   renderSnapGhost();
-  render3DPieces();
+  render3DPieces(true);
   renderGizmo();
   updateMatchUI(0);
   sound.playLevelStart();
@@ -1215,7 +1252,10 @@ function startSandboxMode() {
   state.lockedPieceIds = new Set();
   state.revealedHintIds = [];
   state.activeHint = null;
-  state.silhouetteSnapPts = [];
+  state.silhouetteSnapPts = null;
+  state.symmetricSolutions = [];
+  state.dynamicSolution = [];
+  state.dynamicResult = null;
   state.solved = false;
   state.livingReveal = false;
   state.undoStack = [];
@@ -1418,7 +1458,7 @@ function renderSilhouette() {
   }
   dom.silhouetteLayer.appendChild(rimGroup);
 
-  // Layer 2: Softly milled matte recess cavity with subtle inner ambient occlusion
+    // Layer 2: Softly milled matte recess cavity with subtle inner ambient occlusion
   const cavityGroup = createSvgEl('g', { filter: 'url(#milledRecessFilter)' });
   for (const verts of polys) {
     cavityGroup.appendChild(
@@ -1432,6 +1472,21 @@ function renderSilhouette() {
     );
   }
   dom.silhouetteLayer.appendChild(cavityGroup);
+
+  // Layer 3: Crisp hairline recess edge definition so target silhouette stands out cleanly
+  const outlineGroup = createSvgEl('g', { opacity: '0.42' });
+  for (const verts of polys) {
+    outlineGroup.appendChild(
+      createSvgEl('path', {
+        d: buildRoundedPolygonPath(verts, 0.085, 0),
+        fill: 'none',
+        stroke: 'var(--border-strong)',
+        'stroke-width': '0.032',
+        'stroke-linejoin': 'round',
+      })
+    );
+  }
+  dom.silhouetteLayer.appendChild(outlineGroup);
 }
 
 function renderHints() {
@@ -1447,9 +1502,10 @@ function renderHints() {
   const level = state.currentLevel;
   const palette = PALETTES[state.paletteKey];
 
+  const activeSol = state.dynamicSolution?.length === 7 ? state.dynamicSolution : level.solution;
   for (const hintId of state.revealedHintIds) {
     if (state.activeHint && state.activeHint.targetSlot.id === hintId) continue;
-    const sol = level.solution.find((s) => s.id === hintId);
+    const sol = activeSol.find((s) => s.id === hintId);
     if (!sol) continue;
     const verts = getWorldVertices(sol.id, sol.x, sol.y, sol.rot, sol.flip);
     dom.hintLayer.appendChild(
@@ -1532,7 +1588,9 @@ function renderHints() {
   dom.hintBanner.classList.remove('hidden');
   dom.hintSwatch.style.background = color;
   dom.hintStepTitle.textContent = `下一步：${def.name}`;
-  dom.hintStepDesc.textContent = guide.text;
+  dom.hintStepDesc.textContent = state.dynamicResult?.deadEnd
+    ? `当前摆放有冲突 · ${guide.text}`
+    : guide.text;
 }
 
 function renderSnapGhost() {
@@ -1541,276 +1599,398 @@ function renderSnapGhost() {
 
   const piece = state.pieces.find((p) => p.id === state.drag.pieceId);
   if (!piece) return;
-  const { dx, dy } = state.drag.snapDelta;
+  const { dx, dy, tier, anchors } = state.drag.snapDelta;
   const verts = getWorldVertices(piece.id, piece.x + dx, piece.y + dy, piece.rot, piece.flip);
   dom.snapGhostLayer.appendChild(
     createSvgEl('path', {
       d: buildRoundedPolygonPath(verts, BLOCK_RADIUS, BLOCK_INSET),
-      class: 'snap-ghost',
+      class: `snap-ghost${tier === 1 ? ' snap-tier-1' : ''}`,
     })
   );
+
+  // Glowing magnetic lock anchor dots for crisp tactile confirmation
+  if (anchors && anchors.length > 0) {
+    for (const [ax, ay] of anchors) {
+      dom.snapGhostLayer.appendChild(
+        createSvgEl('circle', {
+          cx: ax.toFixed(3),
+          cy: ay.toFixed(3),
+          r: tier === 1 ? '0.16' : '0.12',
+          class: 'snap-anchor-ring',
+        })
+      );
+      dom.snapGhostLayer.appendChild(
+        createSvgEl('circle', {
+          cx: ax.toFixed(3),
+          cy: ay.toFixed(3),
+          r: '0.065',
+          class: 'snap-anchor-dot',
+        })
+      );
+    }
+  }
 }
 
 /**
- * Build interactive tactile rounded top-face group:
- * Soft pillow-beveled rounded edges ("不滑手、不剌手") + authentic matte micro-texture
- * (hand-sanded timber / matte ceramic / frosted silicone / honed slate) — zero hard plastic gloss!
+ * Persistent 60/120fps SVG piece DOM pool:
+ * Builds each of the 7 physical Tangram blocks ONCE per theme/reveal state and updates ONLY
+ * lightweight GPU transforms during dragging & spring animation — zero DOM teardown, zero
+ * dropped touch events, and mobile-optimized vector shading for silky ProMotion smoothness!
  */
-function build3DTopFaceGroup(piece, pathD, color, palette, isDragging, isSelected, isOverlapping) {
-  const g = createSvgEl('g', {
-    class: `tangram-top-group${isDragging ? ' dragging' : ''}${isOverlapping ? ' overlapping' : ''}`,
-    'data-piece-id': piece.id,
-  });
+function ensurePieceDomPool(forceRebuild = false) {
+  const palette = PALETTES[state.paletteKey];
+  const isDark = state.paletteKey === 'slate';
+  const fastMobile = isCoarsePointer();
+  const livingKey = state.livingReveal ? (state.currentLevel?.id || '1') : '0';
+  const sig = `${state.paletteKey}|${livingKey}|${fastMobile ? 1 : 0}`;
 
-  // 1. Base matte rounded shape with soft continuous rolled-edge pillow bevel
-  g.appendChild(
-    createSvgEl('path', {
-      d: pathD,
-      fill: color,
-      class: 'piece-body',
-      filter: 'url(#softPillowBevel)',
-    })
-  );
-
-  // 2. Tactile physical material micro-texture (wood grain / ceramic speckles / frosted grain / stone)
-  if (palette.texture) {
-    g.appendChild(
-      createSvgEl('path', {
-        d: pathD,
-        fill: palette.texture,
-        'pointer-events': 'none',
-      })
-    );
+  if (!forceRebuild && state.pieceDomPool && state.piecePoolSig === sig) {
+    return state.pieceDomPool;
   }
 
-  // 3. Whisper-soft matte skylight falloff (natural diffuse studio lighting)
-  g.appendChild(
-    createSvgEl('path', {
-      d: pathD,
-      fill: 'url(#matteSkylight)',
-      'pointer-events': 'none',
-    })
-  );
-
-  // 4. Warm golden shimmer pulse on lock-in / victory
-  if (piece.shimmer > 0.01) {
-    g.appendChild(
-      createSvgEl('path', {
-        d: pathD,
-        fill: '#FFF2CC',
-        'fill-opacity': (piece.shimmer * 0.45).toFixed(2),
-        'pointer-events': 'none',
-      })
-    );
-  }
-
-  // 5. Delicate hairline finish or crisp Apple-style selection halo
-  g.appendChild(
-    createSvgEl('path', {
-      d: pathD,
-      fill: 'none',
-      class: 'piece-outline',
-      stroke: isSelected ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 252, 246, 0.16)',
-      'stroke-width': isSelected ? '0.075' : '0.028',
-      'pointer-events': 'none',
-    })
-  );
-
-  // Event bindings
-  g.addEventListener('pointerdown', (e) => onPiecePointerDown(e, piece.id));
-  g.addEventListener('dblclick', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (Date.now() - state.lastTouchFlipTime < 450) return;
-    selectPiece(piece.id);
-    flipSelected();
-  });
-  g.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    selectPiece(piece.id);
-    rotateSelected(getRotationStep());
-  });
-  g.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      selectPiece(piece.id);
-      const dir = e.deltaY > 0 ? 1 : -1;
-      rotateSelected(dir * getRotationStep());
-    },
-    { passive: false }
-  );
-
-  return g;
-}
-
-/**
- * Append smooth continuous rounded 3D physical thickness skirt (no sharp seam lines).
- */
-function appendRoundedBaseSkirt(parent, pathD, color, palette, thickness = 0.13) {
-  const dx = thickness * 0.12;
-  // Deeper underside lip
-  parent.appendChild(
-    createSvgEl('path', {
-      d: pathD,
-      transform: `translate(${dx.toFixed(4)}, ${thickness.toFixed(4)})`,
-      fill: shadeHexColor(color, palette.sideShade),
-      'pointer-events': 'none',
-    })
-  );
-  // Smooth intermediate curved transition
-  parent.appendChild(
-    createSvgEl('path', {
-      d: pathD,
-      transform: `translate(${(dx * 0.5).toFixed(4)}, ${(thickness * 0.52).toFixed(4)})`,
-      fill: shadeHexColor(color, palette.midShade),
-      'pointer-events': 'none',
-    })
-  );
-}
-
-/**
- * 4-pass tactile physical 3D SVG renderer:
- * Dual-layer natural shadows (tight AO + wide soft diffused shadow) ->
- * Smooth continuous rounded base thickness -> Soft pillow-beveled matte top faces ->
- * Elevated floating layer with dynamically softening lift shadow.
- */
-function render3DPieces() {
+  state.piecePoolSig = sig;
   dom.pieceShadowsLayer.innerHTML = '';
   dom.pieceWallsLayer.innerHTML = '';
   dom.pieceTopsLayer.innerHTML = '';
   dom.pieceFloatLayer.innerHTML = '';
 
-  const palette = PALETTES[state.paletteKey];
-  const isDark = state.paletteKey === 'slate';
   const livingColorMap = state.livingReveal ? getLivingPalette(state.currentLevel) : null;
-  const resting = [];
-  const floating = [];
+  const pool = {};
 
-  for (const piece of state.pieces) {
-    const isDragging = state.drag?.type === 'move' && state.drag.pieceId === piece.id;
-    const isElevated = isDragging || piece.lift > 0.05 || piece.flipPhase > 0;
-    const topVerts = getVisualVertices(
-      piece.id,
-      piece.visX,
-      piece.visY,
-      piece.visRot,
-      piece.flip,
-      piece.flipScaleX,
-      piece.scale,
-      piece.lift
-    );
-    const pathD = buildRoundedPolygonPath(topVerts, BLOCK_RADIUS, BLOCK_INSET);
-    const item = {
-      piece,
-      pathD,
-      color: (livingColorMap && livingColorMap[piece.id]) || palette.colors[piece.id],
-      isDragging,
-      isSelected: state.selectedId === piece.id,
-      isOverlapping: state.overlappingIds.has(piece.id),
-    };
-    if (isElevated) floating.push(item);
-    else resting.push(item);
-  }
+  for (const def of PIECE_DEFS) {
+    const id = def.id;
+    const color = (livingColorMap && livingColorMap[id]) || palette.colors[id];
+    const dNorm = LOCAL_PIECE_PATHS[id].normal;
 
-  // ---- Pass 1: Dual-Layer Natural Tabletop Shadows for resting pieces ----
-  for (const item of resting) {
-    // Wide feathery ambient shadow
-    dom.pieceShadowsLayer.appendChild(
-      createSvgEl('path', {
-        d: item.pathD,
-        transform: 'translate(0.045, 0.21)',
-        fill: isDark ? 'rgba(6, 8, 12, 0.34)' : 'rgba(34, 24, 14, 0.13)',
-        filter: 'url(#shadowSoftRest)',
-      })
-    );
-    // Tight Ambient Occlusion grounding shadow right under the resting base
-    dom.pieceShadowsLayer.appendChild(
-      createSvgEl('path', {
-        d: item.pathD,
-        transform: 'translate(0.015, 0.145)',
-        fill: isDark ? 'rgba(4, 6, 10, 0.42)' : 'rgba(28, 20, 12, 0.18)',
-        filter: 'url(#shadowAO)',
-      })
-    );
-  }
+    // 1. Resting dual-layer shadow group
+    const shadowGroup = createSvgEl('g', { 'pointer-events': 'none' });
+    const shadowSoft = createSvgEl('path', {
+      d: dNorm,
+      fill: isDark ? 'rgba(6, 8, 12, 0.30)' : 'rgba(34, 24, 14, 0.11)',
+      ...(fastMobile ? {} : { filter: 'url(#shadowSoftRest)' }),
+    });
+    const shadowAO = createSvgEl('path', {
+      d: dNorm,
+      fill: isDark ? 'rgba(4, 6, 10, 0.38)' : 'rgba(28, 20, 12, 0.16)',
+      ...(fastMobile ? {} : { filter: 'url(#shadowAO)' }),
+    });
+    shadowGroup.appendChild(shadowSoft);
+    shadowGroup.appendChild(shadowAO);
+    dom.pieceShadowsLayer.appendChild(shadowGroup);
 
-  // ---- Pass 2: Smooth Continuous Rounded 3D Base Skirts (sorted back-to-front) ----
-  const sortedRest = [...resting].sort((a, b) => a.piece.visY - b.piece.visY);
-  for (const item of sortedRest) {
-    appendRoundedBaseSkirt(dom.pieceWallsLayer, item.pathD, item.color, palette, 0.13);
-  }
+    // 2. Resting smooth continuous rounded 3D base skirt
+    const wallGroup = createSvgEl('g', { 'pointer-events': 'none' });
+    const wallDeep = createSvgEl('path', {
+      d: dNorm,
+      fill: shadeHexColor(color, palette.sideShade),
+    });
+    const wallMid = createSvgEl('path', {
+      d: dNorm,
+      fill: shadeHexColor(color, palette.midShade),
+    });
+    wallGroup.appendChild(wallDeep);
+    wallGroup.appendChild(wallMid);
+    dom.pieceWallsLayer.appendChild(wallGroup);
 
-  // ---- Pass 3: Soft Pillow-Beveled Matte Top Faces ----
-  for (const item of resting) {
-    dom.pieceTopsLayer.appendChild(
-      build3DTopFaceGroup(
-        item.piece,
-        item.pathD,
-        item.color,
-        palette,
-        item.isDragging,
-        item.isSelected,
-        item.isOverlapping
-      )
-    );
-  }
+    // 3. Elevated airborne shadow + wall (shown only when piece is lifted/dragging/flipping)
+    const floatContainer = createSvgEl('g', { display: 'none' });
+    const floatShadow = createSvgEl('path', {
+      d: dNorm,
+      fill: isDark ? 'rgba(4, 6, 10, 0.30)' : 'rgba(28, 20, 12, 0.15)',
+      'pointer-events': 'none',
+      ...(fastMobile ? {} : { filter: 'url(#shadowSoftLift)' }),
+    });
+    const floatWallDeep = createSvgEl('path', {
+      d: dNorm,
+      fill: shadeHexColor(color, palette.sideShade),
+      'pointer-events': 'none',
+    });
+    const floatWallMid = createSvgEl('path', {
+      d: dNorm,
+      fill: shadeHexColor(color, palette.midShade),
+      'pointer-events': 'none',
+    });
+    floatContainer.appendChild(floatShadow);
+    floatContainer.appendChild(floatWallDeep);
+    floatContainer.appendChild(floatWallMid);
+    dom.pieceFloatLayer.appendChild(floatContainer);
 
-  // ---- Pass 4: Elevated Floating / Dragging / Flipping Physical Blocks ----
-  for (const item of floating) {
-    const lift = item.piece.lift;
-    const floatGroup = createSvgEl('g');
+    // 4. Persistent interactive top face group (listeners attached ONCE, NEVER destroyed mid-drag!)
+    const topGroup = createSvgEl('g', {
+      class: 'tangram-top-group',
+      'data-piece-id': id,
+    });
 
-    // Soft wide airborne shadow that drifts downward & diffuses naturally with height
-    const shDx = 0.06 + lift * 0.24;
-    const shDy = 0.24 + lift * 0.96;
-    const shAlpha = isDark
-      ? Math.max(0.20, 0.38 - lift * 0.12)
-      : Math.max(0.10, 0.19 - lift * 0.05);
+    // Invisible expanded touch hit-padding so fingers reliably grab small triangles & squares
+    const hitStroke = def.area <= 2 ? (fastMobile ? '0.38' : '0.12') : (fastMobile ? '0.20' : '0.04');
+    const hitPath = createSvgEl('path', {
+      d: dNorm,
+      fill: 'transparent',
+      stroke: 'transparent',
+      'stroke-width': hitStroke,
+      'stroke-linejoin': 'round',
+    });
+    topGroup.appendChild(hitPath);
 
-    floatGroup.appendChild(
-      createSvgEl('path', {
-        d: item.pathD,
-        transform: `translate(${shDx.toFixed(3)}, ${shDy.toFixed(3)})`,
-        fill: isDark ? `rgba(4, 6, 10, ${shAlpha.toFixed(2)})` : `rgba(28, 20, 12, ${shAlpha.toFixed(2)})`,
-        filter: 'url(#shadowSoftLift)',
-        'pointer-events': 'none',
-      })
-    );
+    // Base matte rounded shape (pillow bevel filter on desktop, crisp GPU-native vector rim on mobile)
+    const bodyPath = createSvgEl('path', {
+      d: dNorm,
+      fill: color,
+      class: 'piece-body',
+      ...(fastMobile ? {} : { filter: 'url(#softPillowBevel)' }),
+    });
+    topGroup.appendChild(bodyPath);
 
-    // Subtle fading contact shadow when nearly touching down
-    if (lift < 0.25) {
-      const aoAlpha = (1 - lift / 0.25) * (isDark ? 0.32 : 0.16);
-      floatGroup.appendChild(
-        createSvgEl('path', {
-          d: item.pathD,
-          transform: 'translate(0.015, 0.145)',
-          fill: `rgba(24, 16, 10, ${aoAlpha.toFixed(2)})`,
-          filter: 'url(#shadowAO)',
+    // Material micro-texture
+    const texPath = palette.texture
+      ? createSvgEl('path', {
+          d: dNorm,
+          fill: palette.texture,
           'pointer-events': 'none',
         })
-      );
-    }
+      : null;
+    if (texPath) topGroup.appendChild(texPath);
 
-    // Smooth continuous rounded base thickness (reveals slightly more lip while lifted)
-    appendRoundedBaseSkirt(floatGroup, item.pathD, item.color, palette, 0.14 + lift * 0.04);
+    // Whisper-soft matte skylight falloff
+    const lightPath = createSvgEl('path', {
+      d: dNorm,
+      fill: 'url(#matteSkylight)',
+      'pointer-events': 'none',
+    });
+    topGroup.appendChild(lightPath);
 
-    // Soft pillow-beveled top face
-    floatGroup.appendChild(
-      build3DTopFaceGroup(
-        item.piece,
-        item.pathD,
-        item.color,
-        palette,
-        item.isDragging,
-        item.isSelected,
-        item.isOverlapping
-      )
+    // Crisp Apple-style top-edge silky bevel highlight (especially crisp on mobile without heavy blur!)
+    const rimPath = createSvgEl('path', {
+      d: dNorm,
+      fill: 'none',
+      stroke: isDark ? 'rgba(255, 248, 236, 0.24)' : 'rgba(255, 253, 248, 0.44)',
+      'stroke-width': fastMobile ? '0.046' : '0.024',
+      'pointer-events': 'none',
+    });
+    topGroup.appendChild(rimPath);
+
+    // Warm golden shimmer pulse on lock-in / victory
+    const shimmerPath = createSvgEl('path', {
+      d: dNorm,
+      fill: '#FFF2CC',
+      'fill-opacity': '0',
+      'pointer-events': 'none',
+    });
+    topGroup.appendChild(shimmerPath);
+
+    // Crisp selection halo or red overlap warning outline
+    const outlinePath = createSvgEl('path', {
+      d: dNorm,
+      fill: 'none',
+      class: 'piece-outline',
+      stroke: 'rgba(255, 252, 246, 0.16)',
+      'stroke-width': '0.028',
+      'pointer-events': 'none',
+    });
+    topGroup.appendChild(outlinePath);
+
+    // Stable event bindings attached ONCE
+    topGroup.addEventListener('pointerdown', (e) => onPiecePointerDown(e, id));
+    topGroup.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (Date.now() - state.lastTouchFlipTime < 450) return;
+      selectPiece(id);
+      flipSelected();
+    });
+    topGroup.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPiece(id);
+      rotateSelected(getRotationStep());
+    });
+    topGroup.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        selectPiece(id);
+        const dir = e.deltaY > 0 ? 1 : -1;
+        rotateSelected(dir * getRotationStep());
+      },
+      { passive: false }
     );
 
-    dom.pieceFloatLayer.appendChild(floatGroup);
+    dom.pieceTopsLayer.appendChild(topGroup);
+
+    pool[id] = {
+      shadowGroup,
+      shadowSoft,
+      shadowAO,
+      wallGroup,
+      wallDeep,
+      wallMid,
+      floatContainer,
+      floatShadow,
+      floatWallDeep,
+      floatWallMid,
+      topGroup,
+      allPaths: [
+        shadowSoft,
+        shadowAO,
+        wallDeep,
+        wallMid,
+        floatShadow,
+        floatWallDeep,
+        floatWallMid,
+        hitPath,
+        bodyPath,
+        ...(texPath ? [texPath] : []),
+        lightPath,
+        rimPath,
+        shimmerPath,
+        outlinePath,
+      ],
+      shimmerPath,
+      outlinePath,
+      lastFlipped: false,
+      inFloat: false,
+    };
+  }
+
+  state.pieceDomPool = pool;
+  return pool;
+}
+
+/**
+ * Ultra-fast GPU transform updater for all 7 physical blocks (60/120fps smooth on mobile!).
+ */
+function render3DPieces(forceRebuild = false) {
+  const pool = ensurePieceDomPool(forceRebuild);
+  const isDark = state.paletteKey === 'slate';
+  const fastMobile = isCoarsePointer();
+
+  // Gently hide portrait tray helper text once any piece leaves the bottom holding well
+  const trayLabel = document.getElementById('portraitTrayLabel');
+  if (trayLabel) {
+    const anyMovedUp = state.pieces.some((p) => p.y < 5.1);
+    trayLabel.setAttribute('opacity', anyMovedUp ? '0' : '0.62');
+  }
+
+  // Re-order resting pieces cleanly back-to-front only if needed
+  for (const piece of state.pieces) {
+    const node = pool[piece.id];
+    if (!node) continue;
+
+    // Update path `d` ONLY if flip state actually changed
+    const isFlipped = Boolean(piece.flip);
+    if (node.lastFlipped !== isFlipped) {
+      const nextD = isFlipped ? LOCAL_PIECE_PATHS[piece.id].flipped : LOCAL_PIECE_PATHS[piece.id].normal;
+      for (const pathEl of node.allPaths) {
+        pathEl.setAttribute('d', nextD);
+      }
+      node.lastFlipped = isFlipped;
+    }
+
+    const isDragging = state.drag?.type === 'move' && state.drag.pieceId === piece.id;
+    const isSelected = state.selectedId === piece.id;
+    const isOverlapping = state.overlappingIds.has(piece.id);
+    const isElevated = isDragging || piece.lift > 0.04 || piece.flipPhase > 0;
+
+    const lift = piece.lift;
+    const tx = piece.visX;
+    const ty = piece.visY - lift;
+    const rot = piece.visRot;
+    const sx = piece.scale * piece.flipScaleX;
+    const sy = piece.scale;
+
+    const scalePart = Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002
+      ? ` scale(${sx.toFixed(4)} ${sy.toFixed(4)})`
+      : '';
+    const baseRot = `rotate(${rot.toFixed(2)})${scalePart}`;
+    const topTransform = `translate(${tx.toFixed(4)} ${ty.toFixed(4)}) ${baseRot}`;
+
+    // Update visual classes, shimmer, and crisp selection outline
+    node.topGroup.setAttribute(
+      'class',
+      `tangram-top-group${isDragging ? ' dragging' : ''}${isSelected ? ' selected' : ''}${isOverlapping ? ' overlapping' : ''}`
+    );
+    node.topGroup.setAttribute('transform', topTransform);
+    node.shimmerPath.setAttribute('fill-opacity', piece.shimmer > 0.01 ? (piece.shimmer * 0.48).toFixed(2) : '0');
+    node.outlinePath.setAttribute(
+      'stroke',
+      isSelected ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 252, 246, 0.14)'
+    );
+    node.outlinePath.setAttribute('stroke-width', isSelected ? '0.072' : '0.024');
+
+    if (isElevated) {
+      node.shadowGroup.setAttribute('display', 'none');
+      node.wallGroup.setAttribute('display', 'none');
+      node.floatContainer.removeAttribute('display');
+
+      if (!node.inFloat) {
+        node.floatContainer.appendChild(node.topGroup);
+        dom.pieceFloatLayer.appendChild(node.floatContainer);
+        node.inFloat = true;
+      }
+
+      const shDx = 0.06 + lift * 0.24;
+      const shDy = 0.24 + lift * 0.92;
+      const shAlpha = isDark
+        ? Math.max(0.18, 0.36 - lift * 0.12)
+        : Math.max(0.09, (fastMobile ? 0.16 : 0.19) - lift * 0.05);
+      const thick = 0.14 + lift * 0.04;
+      const wDx = thick * 0.12;
+
+      node.floatShadow.setAttribute(
+        'transform',
+        `translate(${(tx + shDx).toFixed(4)} ${(ty + shDy).toFixed(4)}) ${baseRot}`
+      );
+      node.floatShadow.setAttribute(
+        'fill',
+        isDark ? `rgba(4, 6, 10, ${shAlpha.toFixed(2)})` : `rgba(28, 20, 12, ${shAlpha.toFixed(2)})`
+      );
+      node.floatWallDeep.setAttribute(
+        'transform',
+        `translate(${(tx + wDx).toFixed(4)} ${(ty + thick).toFixed(4)}) ${baseRot}`
+      );
+      node.floatWallMid.setAttribute(
+        'transform',
+        `translate(${(tx + wDx * 0.5).toFixed(4)} ${(ty + thick * 0.52).toFixed(4)}) ${baseRot}`
+      );
+    } else {
+      node.floatContainer.setAttribute('display', 'none');
+      node.shadowGroup.removeAttribute('display');
+      node.wallGroup.removeAttribute('display');
+
+      if (node.inFloat) {
+        dom.pieceTopsLayer.appendChild(node.topGroup);
+        node.inFloat = false;
+      }
+
+      const thick = 0.13;
+      const wDx = thick * 0.12;
+      node.shadowSoft.setAttribute(
+        'transform',
+        `translate(${(tx + 0.05).toFixed(4)} ${(ty + (fastMobile ? 0.22 : 0.21)).toFixed(4)}) ${baseRot}`
+      );
+      node.shadowAO.setAttribute(
+        'transform',
+        `translate(${(tx + 0.015).toFixed(4)} ${(ty + 0.145).toFixed(4)}) ${baseRot}`
+      );
+      node.wallDeep.setAttribute(
+        'transform',
+        `translate(${(tx + wDx).toFixed(4)} ${(ty + thick).toFixed(4)}) ${baseRot}`
+      );
+      node.wallMid.setAttribute(
+        'transform',
+        `translate(${(tx + wDx * 0.5).toFixed(4)} ${(ty + thick * 0.52).toFixed(4)}) ${baseRot}`
+      );
+    }
+  }
+
+  // Keep selected resting piece on top of z-order smoothly
+  if (state.selectedId) {
+    const selNode = pool[state.selectedId];
+    if (selNode && !selNode.inFloat && selNode.topGroup.parentNode === dom.pieceTopsLayer) {
+      dom.pieceTopsLayer.appendChild(selNode.topGroup);
+      dom.pieceWallsLayer.appendChild(selNode.wallGroup);
+    }
   }
 }
 
@@ -1930,8 +2110,49 @@ function updateMatchUI(pct) {
   dom.matchPercent.textContent = `${rounded}%`;
   dom.matchBarFill.style.width = `${rounded}%`;
   dom.matchDot.classList.remove('warm', 'hot');
+  const matchStat = dom.matchDot.closest('.match-stat');
+  if (matchStat) matchStat.classList.toggle('is-hot', rounded >= 85);
   if (rounded >= 85) dom.matchDot.classList.add('hot');
   else if (rounded >= 45) dom.matchDot.classList.add('warm');
+}
+
+function refreshDynamicSolution() {
+  if (state.mode === 'sandbox' || !state.currentLevel?.solution) {
+    state.dynamicResult = null;
+    state.dynamicSolution = [];
+    return null;
+  }
+  const res = solveDynamicCompletion(
+    state.pieces,
+    state.currentLevel.solution,
+    state.symmetricSolutions
+  );
+  state.dynamicResult = res;
+  state.dynamicSolution = res.solution;
+  return res;
+}
+
+function computeOpenDynamicSlots(activePieceId) {
+  if (state.mode === 'sandbox' || !state.dynamicSolution?.length) return null;
+  const activeType = PIECE_MAP[activePieceId]?.type;
+  const others = state.pieces.filter((p) => p.id !== activePieceId);
+  const open = [];
+
+  for (const slot of state.dynamicSolution) {
+    if (PIECE_MAP[slot.id]?.type !== activeType) continue;
+    const sv = getWorldVertices(slot.id, slot.x, slot.y, slot.rot, slot.flip);
+    const slotArea = PIECE_MAP[slot.id].area;
+    let occupied = false;
+    for (const o of others) {
+      const ov = getWorldVertices(o.id, o.x, o.y, o.rot, o.flip);
+      if (polygonIntersectionArea(sv, ov) > slotArea * 0.45) {
+        occupied = true;
+        break;
+      }
+    }
+    if (!occupied) open.push(slot);
+  }
+  return open;
 }
 
 // ======================== Piece Manipulation ========================
@@ -1970,7 +2191,8 @@ function rotateSelected(deltaDeg) {
   haptic(7);
 
   const others = state.pieces.filter((p) => p.id !== piece.id);
-  const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.24);
+  const openSlots = computeOpenDynamicSlots(piece.id);
+  const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.34, openSlots, 0.46);
   if (snap.snapped) {
     piece.x += snap.dx;
     piece.y += snap.dy;
@@ -1992,7 +2214,8 @@ function flipSelected() {
   haptic(9);
 
   const others = state.pieces.filter((p) => p.id !== piece.id);
-  const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.24);
+  const openSlots = computeOpenDynamicSlots(piece.id);
+  const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.34, openSlots, 0.46);
   if (snap.snapped) {
     piece.x += snap.dx;
     piece.y += snap.dy;
@@ -2027,6 +2250,7 @@ function onPiecePointerDown(e, pieceId) {
   e.preventDefault();
   e.stopPropagation();
 
+  sound.unlock();
   dom.onboardingPill.classList.add('hidden');
   selectPiece(pieceId);
   const piece = state.pieces.find((p) => p.id === pieceId);
@@ -2034,7 +2258,8 @@ function onPiecePointerDown(e, pieceId) {
 
   const world = clientToWorld(e.clientX, e.clientY);
   const isTouch = e.pointerType === 'touch';
-  piece.targetLift = isTouch ? 0.54 : 0.44;
+  piece.targetLift = isTouch ? 0.50 : 0.42;
+  piece.lift = isTouch ? 0.22 : 0.16; // immediate tactile lift feedback on frame 0!
   sound.playPickup();
   if (isTouch) haptic(6);
 
@@ -2043,16 +2268,20 @@ function onPiecePointerDown(e, pieceId) {
     pieceId,
     pointerId: e.pointerId,
     isTouch,
-    touchOffsetY: isTouch ? -0.62 : 0,
+    touchOffsetY: isTouch ? -0.52 : 0,
     touchEase: 0,
+    startClient: { x: e.clientX, y: e.clientY },
     startWorld: world,
     pieceStart: { x: piece.x, y: piece.y },
     preDragSnapshot: clonePiecesLogical(),
+    openSlots: computeOpenDynamicSlots(pieceId),
     moved: false,
     snapDelta: null,
+    lastSnapKey: '',
   };
 
   dom.boardSvg.setPointerCapture(e.pointerId);
+  render3DPieces();
   kickAnimation();
 }
 
@@ -2062,6 +2291,7 @@ function onRotateHandleDown(e, pieceId) {
   e.preventDefault();
   e.stopPropagation();
 
+  sound.unlock();
   const piece = state.pieces.find((p) => p.id === pieceId);
   if (!piece) return;
 
@@ -2079,52 +2309,85 @@ function onRotateHandleDown(e, pieceId) {
   dom.boardSvg.setPointerCapture(e.pointerId);
 }
 
-function onBoardPointerMove(e) {
-  if (!state.drag || e.pointerId !== state.drag.pointerId) return;
-  e.preventDefault();
-
+function processPointerMove(clientX, clientY) {
+  if (!state.drag) return;
   const piece = state.pieces.find((p) => p.id === state.drag.pieceId);
   if (!piece) return;
 
-  const world = clientToWorld(e.clientX, e.clientY);
+  const world = clientToWorld(clientX, clientY);
 
   if (state.drag.type === 'move') {
-    const dx = world.x - state.drag.startWorld.x;
-    const dy = world.y - state.drag.startWorld.y;
-    const moveThresh = state.drag.isTouch ? 0.11 : 0.08;
-    if (!state.drag.moved && Math.hypot(dx, dy) > moveThresh) {
+    const travelPx = Math.hypot(
+      clientX - state.drag.startClient.x,
+      clientY - state.drag.startClient.y
+    );
+    const pxThresh = state.drag.isTouch ? 6 : 4;
+    if (!state.drag.moved && travelPx > pxThresh) {
       state.drag.moved = true;
+      dom.gizmoLayer.innerHTML = '';
     }
     if (!state.drag.moved) return;
 
-    // Smoothly ramp touch finger-offset so dragged block sits cleanly visible above fingertip
+    const dx = world.x - state.drag.startWorld.x;
+    const dy = world.y - state.drag.startWorld.y;
+
+    // Fast smooth finger-offset so touch dragging feels immediately responsive & unobstructed
     if (state.drag.isTouch && state.drag.touchEase < 1) {
-      state.drag.touchEase = Math.min(1, state.drag.touchEase + 0.18);
+      state.drag.touchEase = Math.min(1, state.drag.touchEase + 0.34);
     }
     const fingerOffset = state.drag.touchOffsetY * state.drag.touchEase;
     const cfg = getActiveBoardLayout();
 
     piece.x = Math.max(cfg.clampX[0], Math.min(cfg.clampX[1], state.drag.pieceStart.x + dx));
     piece.y = Math.max(cfg.clampY[0], Math.min(cfg.clampY[1], state.drag.pieceStart.y + dy + fingerOffset));
-    piece.visX = piece.x;
-    piece.visY = piece.y;
 
     const others = state.pieces.filter((p) => p.id !== piece.id);
-    state.drag.snapDelta = computeMagneticSnap(
+    const snap = computeMagneticSnap(
       piece,
       others,
       state.silhouetteSnapPts,
-      state.drag.isTouch ? 0.46 : 0.36
+      state.drag.isTouch ? 0.62 : 0.48,
+      state.drag.openSlots,
+      state.drag.isTouch ? 0.80 : 0.64
     );
+    state.drag.snapDelta = snap;
+
+    // Physical magnetic attraction feel: gently pull visual block toward snap lock while dragging!
+    if (snap.snapped) {
+      const snapKey = `${Math.round((piece.x + snap.dx) * 10)},${Math.round((piece.y + snap.dy) * 10)}`;
+      if (snapKey !== state.drag.lastSnapKey) {
+        state.drag.lastSnapKey = snapKey;
+        sound.playMagnetTick();
+        if (state.drag.isTouch) haptic(4);
+      }
+      const pull = snap.tier === 1 ? 0.86 : 0.66;
+      piece.visX = piece.x + snap.dx * pull;
+      piece.visY = piece.y + snap.dy * pull;
+    } else {
+      state.drag.lastSnapKey = '';
+      piece.visX = piece.x;
+      piece.visY = piece.y;
+    }
+
+    // Real-time live Match % evaluation during drag!
+    if (state.mode !== 'sandbox' && state.currentLevel?.solution) {
+      const livePieces = snap.snapped
+        ? state.pieces.map((p) =>
+            p.id === piece.id ? { ...p, x: piece.x + snap.dx, y: piece.y + snap.dy } : p
+          )
+        : state.pieces;
+      const liveRes = evaluatePuzzleProgress(livePieces, state.currentLevel.solution);
+      state.overlappingIds = liveRes.overlappingIds;
+      updateMatchUI(liveRes.iou * 100);
+    }
 
     renderSnapGhost();
     render3DPieces();
-    renderGizmo();
     if (state.activeHint?.pieceId === piece.id) renderHints();
   } else if (state.drag.type === 'rotate') {
     const travel = Math.hypot(
-      e.clientX - state.drag.startClient.x,
-      e.clientY - state.drag.startClient.y
+      clientX - state.drag.startClient.x,
+      clientY - state.drag.startClient.y
     );
     state.drag.movedPx = Math.max(state.drag.movedPx, travel);
     if (state.drag.movedPx <= 10) return;
@@ -2145,8 +2408,35 @@ function onBoardPointerMove(e) {
   }
 }
 
+function onBoardPointerMove(e) {
+  if (!state.drag || e.pointerId !== state.drag.pointerId) return;
+  e.preventDefault();
+  state.pendingMoveEvent = { x: e.clientX, y: e.clientY };
+  if (!state.moveRafId) {
+    state.moveRafId = requestAnimationFrame(() => {
+      state.moveRafId = 0;
+      if (state.pendingMoveEvent && state.drag) {
+        const pt = state.pendingMoveEvent;
+        state.pendingMoveEvent = null;
+        processPointerMove(pt.x, pt.y);
+      }
+    });
+  }
+}
+
 function onBoardPointerUp(e) {
   if (!state.drag || e.pointerId !== state.drag.pointerId) return;
+
+  // Flush any pending RAF drag coordinates before finalizing drop!
+  if (state.moveRafId) {
+    cancelAnimationFrame(state.moveRafId);
+    state.moveRafId = 0;
+  }
+  if (state.pendingMoveEvent) {
+    const pt = state.pendingMoveEvent;
+    state.pendingMoveEvent = null;
+    processPointerMove(pt.x, pt.y);
+  }
 
   const drag = state.drag;
   state.drag = null;
@@ -2189,7 +2479,8 @@ function onBoardPointerUp(e) {
     if (state.undoStack.length > 40) state.undoStack.shift();
 
     const others = state.pieces.filter((p) => p.id !== piece.id);
-    const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.24);
+    const openSlots = computeOpenDynamicSlots(piece.id);
+    const snap = computeMagneticSnap(piece, others, state.silhouetteSnapPts, 0.36, openSlots, 0.48);
     if (snap.snapped) {
       piece.x += snap.dx;
       piece.y += snap.dy;
@@ -2200,7 +2491,7 @@ function onBoardPointerUp(e) {
     // Reliable mobile double-tap to flip piece (native dblclick is often suppressed on touch)
     if (drag.type === 'move' && !drag.moved && drag.isTouch && piece) {
       const now = Date.now();
-      if (state.lastTap.pieceId === piece.id && now - state.lastTap.time < 320) {
+      if (state.lastTap.pieceId === piece.id && now - state.lastTap.time < 340) {
         state.lastTap = { pieceId: null, time: 0 };
         state.lastTouchFlipTime = now;
         flipSelected();
@@ -2217,11 +2508,13 @@ function onBoardPointerUp(e) {
 // ======================== Evaluation, Juice & Victory ========================
 
 function computeLockedPieceSet(level) {
-  const unplaced = computeUnplacedPairs(level);
-  const unplacedIds = new Set(unplaced.map((u) => u.pieceId));
+  const dyn = refreshDynamicSolution();
+  if (!dyn) return new Set();
   const locked = new Set();
-  for (const p of state.pieces) {
-    if (!unplacedIds.has(p.id)) locked.add(p.id);
+  for (const pair of dyn.pairs) {
+    if (pair.ratio >= 0.88 && !state.overlappingIds.has(pair.pieceId)) {
+      locked.add(pair.pieceId);
+    }
   }
   return locked;
 }
@@ -2318,6 +2611,20 @@ function handleVictory(level) {
   stopTimer();
   updateMatchUI(100);
 
+  // Gently micro-align any tiny hand gap (<= 0.16) onto the matched dynamic solution so living inlay is razor-flush
+  const dyn = refreshDynamicSolution();
+  if (dyn?.pairs) {
+    for (const pair of dyn.pairs) {
+      if (pair.ratio >= 0.90) {
+        const p = state.pieces.find((it) => it.id === pair.pieceId);
+        if (p && Math.hypot(p.x - pair.targetSlot.x, p.y - pair.targetSlot.y) <= 0.18) {
+          p.x = pair.targetSlot.x;
+          p.y = pair.targetSlot.y;
+        }
+      }
+    }
+  }
+
   // Trigger living semantic color inlay + animated illustration bloom right on the board!
   const baseId = level.baseId || level.id;
   const twistDeg = level.twistDeg || 0;
@@ -2379,7 +2686,7 @@ function handleVictory(level) {
   }
 
   renderHints();
-  render3DPieces();
+  render3DPieces(true);
   renderGizmo();
   updateDockStates();
 
@@ -2458,46 +2765,8 @@ function handleVictory(level) {
 // ======================== Guided Next-Step Hint System ========================
 
 function computeUnplacedPairs(level) {
-  const unplaced = [];
-  for (const type of HINT_TYPE_ORDER) {
-    const pList = state.pieces.filter((p) => PIECE_MAP[p.id].type === type);
-    const sList = level.solution.filter((s) => PIECE_MAP[s.id].type === type);
-    const area = PIECE_MAP[pList[0].id].area;
-
-    const overlap = (p, s) => {
-      const pv = getWorldVertices(p.id, p.x, p.y, p.rot, p.flip);
-      const sv = getWorldVertices(s.id, s.x, s.y, s.rot, s.flip);
-      return polygonIntersectionArea(pv, sv) / area;
-    };
-
-    let pairs = [];
-    if (pList.length === 2 && sList.length === 2) {
-      const direct = overlap(pList[0], sList[0]) + overlap(pList[1], sList[1]);
-      const swapped = overlap(pList[0], sList[1]) + overlap(pList[1], sList[0]);
-      if (swapped > direct + 1e-4) {
-        pairs = [
-          { pieceId: pList[0].id, targetSlot: sList[1], ratio: overlap(pList[0], sList[1]) },
-          { pieceId: pList[1].id, targetSlot: sList[0], ratio: overlap(pList[1], sList[0]) },
-        ];
-      } else {
-        pairs = [
-          { pieceId: pList[0].id, targetSlot: sList[0], ratio: overlap(pList[0], sList[0]) },
-          { pieceId: pList[1].id, targetSlot: sList[1], ratio: overlap(pList[1], sList[1]) },
-        ];
-      }
-    } else {
-      pairs = pList.map((p, i) => ({
-        pieceId: p.id,
-        targetSlot: sList[i],
-        ratio: overlap(p, sList[i]),
-      }));
-    }
-
-    for (const pair of pairs) {
-      if (pair.ratio < 0.86) unplaced.push(pair);
-    }
-  }
-  return unplaced;
+  const dyn = refreshDynamicSolution();
+  return dyn ? dyn.unplaced : [];
 }
 
 function computeTransformInstruction(piece, targetSlot) {
@@ -2783,14 +3052,20 @@ function updateAudioIcons() {
 // ======================== Event Binding ========================
 
 function bindEvents() {
-  // Unlock Web Audio + BGM on first interaction anywhere
-  const firstGesture = () => {
+  // Bulletproof mobile Web Audio + iOS media channel unlock:
+  // Stay attached across touchstart/touchend/pointerdown/click/keydown until confirmed running!
+  const unlockGestures = ['touchstart', 'touchend', 'pointerdown', 'click', 'keydown'];
+  const tryUnlockAudio = () => {
     sound.unlock();
-    window.removeEventListener('pointerdown', firstGesture);
-    window.removeEventListener('keydown', firstGesture);
+    if (sound.isRunning()) {
+      for (const evt of unlockGestures) {
+        window.removeEventListener(evt, tryUnlockAudio, true);
+      }
+    }
   };
-  window.addEventListener('pointerdown', firstGesture, { passive: true });
-  window.addEventListener('keydown', firstGesture, { passive: true });
+  for (const evt of unlockGestures) {
+    window.addEventListener(evt, tryUnlockAudio, { capture: true, passive: true });
+  }
 
   // Title screen actions
   dom.btnStartPlay.addEventListener('click', () => {

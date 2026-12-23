@@ -119,24 +119,31 @@ export function createLivingIllustration(baseId, twistDeg = 0) {
 
   switch (baseId) {
     case 'square': {
-      // Golden traditional Chinese corner filigree & crimson seal stamp
+      // Refined museum-grade double-hairline inlay border & crimson artisan seal stamp
       root.appendChild(
         el('rect', {
-          x: -1.68, y: -1.68, width: 3.36, height: 3.36, rx: 0.22,
-          fill: 'none', stroke: '#FFF4D2', 'stroke-width': 0.055, opacity: 0.72,
+          x: -1.78, y: -1.78, width: 3.56, height: 3.56, rx: 0.24,
+          fill: 'none', stroke: '#FFF7E4', 'stroke-width': 0.032, opacity: 0.62,
           class: 'anim-draw-line',
         })
       );
       root.appendChild(
         el('rect', {
-          x: -0.45, y: -0.45, width: 0.9, height: 0.9, rx: 0.14,
-          fill: '#B83A28', stroke: '#FFF4D2', 'stroke-width': 0.045,
+          x: -1.66, y: -1.66, width: 3.32, height: 3.32, rx: 0.18,
+          fill: 'none', stroke: '#FFF7E4', 'stroke-width': 0.018, opacity: 0.36,
+        })
+      );
+      root.appendChild(
+        el('rect', {
+          x: -0.40, y: -0.40, width: 0.80, height: 0.80, rx: 0.14,
+          fill: '#B83A28', stroke: '#FFF5DF', 'stroke-width': 0.035,
+          opacity: 0.94,
           class: 'anim-pop-in',
         })
       );
       const seal = el('text', {
-        x: 0, y: 0.17, 'text-anchor': 'middle', fill: '#FFF6E0',
-        'font-size': '0.52', 'font-weight': '700', 'font-family': 'serif',
+        x: 0, y: 0.15, 'text-anchor': 'middle', fill: '#FFF7E6',
+        'font-size': '0.46', 'font-weight': '700', 'font-family': 'serif',
         class: 'anim-pop-in',
       });
       seal.textContent = '巧';
