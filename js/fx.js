@@ -14,6 +14,8 @@ export class AmbientScene {
     this.theme = 'timber'; // 'timber' | 'ceramic' | 'frosted' | 'slate'
     this.particles = [];
     this.raf = null;
+    this.paused = false;
+    this.lastDraw = 0;
     this.w = 0;
     this.h = 0;
 
@@ -21,7 +23,23 @@ export class AmbientScene {
       this.resize();
       window.addEventListener('resize', () => this.resize());
       this._seedParticles();
-      this._loop();
+      this._loop(0);
+    }
+  }
+
+  setPaused(flag) {
+    const next = Boolean(flag);
+    if (this.paused === next) return;
+    this.paused = next;
+    if (this.paused) {
+      if (this.raf) {
+        cancelAnimationFrame(this.raf);
+        this.raf = null;
+      }
+      if (this.ctx) this.ctx.clearRect(0, 0, this.w, this.h);
+    } else if (!this.raf) {
+      this.lastDraw = 0;
+      this.raf = requestAnimationFrame((t) => this._loop(t));
     }
   }
 
@@ -107,8 +125,17 @@ export class AmbientScene {
     };
   }
 
-  _loop() {
-    if (!this.ctx) return;
+  _loop(now = 0) {
+    if (!this.ctx || this.paused) {
+      this.raf = null;
+      return;
+    }
+    // Gentle 24fps ambient drift is indistinguishable for slow dust motes and cuts GPU cost by 60%+
+    if (now - this.lastDraw < 42) {
+      this.raf = requestAnimationFrame((t) => this._loop(t));
+      return;
+    }
+    this.lastDraw = now;
     const ctx = this.ctx;
     const w = this.w;
     const h = this.h;
@@ -163,7 +190,7 @@ export class AmbientScene {
       ctx.restore();
     }
 
-    this.raf = requestAnimationFrame(() => this._loop());
+    this.raf = requestAnimationFrame((t) => this._loop(t));
   }
 }
 

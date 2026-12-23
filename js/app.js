@@ -16,11 +16,12 @@ import {
   getBoundingBox,
   polygonIntersectionArea,
   extractSilhouetteSnapFeatures,
+  buildSnapNeighborsCache,
   computeMagneticSnap,
   evaluatePuzzleProgress,
   generateSymmetricSolutions,
   solveDynamicCompletion,
-} from './geometry.js?v=20261223b';
+} from './geometry.js?v=20261223c';
 
 import {
   BUILTIN_LEVELS,
@@ -36,13 +37,13 @@ import {
   deleteCustomLevel,
 } from './levels.js';
 
-import { sound } from './audio.js?v=20261223b';
-import { AmbientScene, BoardFx } from './fx.js';
+import { sound } from './audio.js?v=20261223c';
+import { AmbientScene, BoardFx } from './fx.js?v=20261223c';
 import {
   COMPENDIUM_NOTES,
   getLivingPalette,
   createLivingIllustrationForLevel,
-} from './illustrations.js?v=20261223b';
+} from './illustrations.js?v=20261223c';
 import {
   ACHIEVEMENTS,
   loadUnlockedAchievements,
@@ -234,6 +235,8 @@ const state = {
   piecePoolSig: '',
   pendingMoveEvent: null,
   moveRafId: 0,
+  lastGhostKey: '',
+  lastLiveEvalAt: 0,
 
   // Puzzle session state
   revealedHintIds: [],
@@ -636,6 +639,7 @@ function showScreen(name) {
   dom.screenMap.classList.toggle('hidden', name !== 'map');
   dom.screenGallery.classList.toggle('hidden', name !== 'gallery');
   dom.screenGame.classList.toggle('hidden', name !== 'game');
+  ambientScene.setPaused(name === 'game');
 
   if (name === 'title') {
     stopTimer();
@@ -1353,16 +1357,19 @@ function stepAnimation(now) {
       continue;
     }
 
-    // Smooth XY
-    const dx = p.x - p.visX;
-    const dy = p.y - p.visY;
-    if (Math.hypot(dx, dy) > 0.004) {
-      p.visX += dx * fastSmooth;
-      p.visY += dy * fastSmooth;
-      stillMoving = true;
-    } else {
-      p.visX = p.x;
-      p.visY = p.y;
+    // Smooth XY (skip actively dragged piece so animation loop never fights live finger/magnet tracking!)
+    const isDraggedNow = state.drag?.type === 'move' && state.drag.pieceId === p.id && state.drag.moved;
+    if (!isDraggedNow) {
+      const dx = p.x - p.visX;
+      const dy = p.y - p.visY;
+      if (Math.hypot(dx, dy) > 0.004) {
+        p.visX += dx * fastSmooth;
+        p.visY += dy * fastSmooth;
+        stillMoving = true;
+      } else {
+        p.visX = p.x;
+        p.visY = p.y;
+      }
     }
 
     // Smooth Rotation (shortest arc)
@@ -1421,8 +1428,10 @@ function stepAnimation(now) {
 
   if (state.screen === 'game') {
     render3DPieces();
-    renderGizmo();
-    if (state.activeHint) renderHints();
+    if (!(state.drag?.type === 'move' && state.drag.moved)) {
+      renderGizmo();
+      if (state.activeHint) renderHints();
+    }
   }
 
   if (stillMoving) {
@@ -1443,50 +1452,38 @@ function renderSilhouette() {
     getWorldVertices(sol.id, sol.x, sol.y, sol.rot, sol.flip)
   );
 
-  // Layer 1: Soft sunlit lower rim catchlight on the routed tray edge
+  // Use sharp exact polygons merged into ONE unified group so there are ZERO internal answer seams
+  // and ZERO corner notches! SVG filter operates on the unified alpha silhouette strictly along the outer edge.
+
+  // Layer 1: Soft sunlit lower rim catchlight on the routed outer cavity edge
   const rimGroup = createSvgEl('g', { transform: 'translate(0.035, 0.085)' });
   for (const verts of polys) {
     rimGroup.appendChild(
-      createSvgEl('path', {
-        d: buildRoundedPolygonPath(verts, 0.085, 0),
+      createSvgEl('polygon', {
+        points: ptsToAttr(verts),
         fill: 'var(--recess-rim)',
         stroke: 'var(--recess-rim)',
-        'stroke-width': '0.09',
+        'stroke-width': '0.07',
         'stroke-linejoin': 'round',
       })
     );
   }
   dom.silhouetteLayer.appendChild(rimGroup);
 
-    // Layer 2: Softly milled matte recess cavity with subtle inner ambient occlusion
+  // Layer 2: Seamless CNC-milled matte recess cavity with outer-edge inner ambient occlusion
   const cavityGroup = createSvgEl('g', { filter: 'url(#milledRecessFilter)' });
   for (const verts of polys) {
     cavityGroup.appendChild(
-      createSvgEl('path', {
-        d: buildRoundedPolygonPath(verts, 0.085, 0),
+      createSvgEl('polygon', {
+        points: ptsToAttr(verts),
         fill: 'var(--recess-floor)',
         stroke: 'var(--recess-floor)',
-        'stroke-width': '0.075',
+        'stroke-width': '0.045',
         'stroke-linejoin': 'round',
       })
     );
   }
   dom.silhouetteLayer.appendChild(cavityGroup);
-
-  // Layer 3: Crisp hairline recess edge definition so target silhouette stands out cleanly
-  const outlineGroup = createSvgEl('g', { opacity: '0.42' });
-  for (const verts of polys) {
-    outlineGroup.appendChild(
-      createSvgEl('path', {
-        d: buildRoundedPolygonPath(verts, 0.085, 0),
-        fill: 'none',
-        stroke: 'var(--border-strong)',
-        'stroke-width': '0.032',
-        'stroke-linejoin': 'round',
-      })
-    );
-  }
-  dom.silhouetteLayer.appendChild(outlineGroup);
 }
 
 function renderHints() {
@@ -1594,16 +1591,29 @@ function renderHints() {
 }
 
 function renderSnapGhost() {
-  dom.snapGhostLayer.innerHTML = '';
-  if (!state.drag || state.drag.type !== 'move' || !state.drag.snapDelta?.snapped) return;
+  if (!state.drag || state.drag.type !== 'move' || !state.drag.snapDelta?.snapped) {
+    if (state.lastGhostKey !== '') {
+      state.lastGhostKey = '';
+      dom.snapGhostLayer.innerHTML = '';
+    }
+    return;
+  }
 
   const piece = state.pieces.find((p) => p.id === state.drag.pieceId);
   if (!piece) return;
   const { dx, dy, tier, anchors } = state.drag.snapDelta;
-  const verts = getWorldVertices(piece.id, piece.x + dx, piece.y + dy, piece.rot, piece.flip);
+  const gx = piece.x + dx;
+  const gy = piece.y + dy;
+  const key = `${piece.id}|${gx.toFixed(3)}|${gy.toFixed(3)}|${piece.rot}|${piece.flip ? 1 : 0}|${tier}`;
+  if (key === state.lastGhostKey) return;
+  state.lastGhostKey = key;
+
+  dom.snapGhostLayer.innerHTML = '';
+  const pathD = piece.flip ? LOCAL_PIECE_PATHS[piece.id].flipped : LOCAL_PIECE_PATHS[piece.id].normal;
   dom.snapGhostLayer.appendChild(
     createSvgEl('path', {
-      d: buildRoundedPolygonPath(verts, BLOCK_RADIUS, BLOCK_INSET),
+      d: pathD,
+      transform: `translate(${gx.toFixed(4)} ${gy.toFixed(4)}) rotate(${piece.rot})`,
       class: `snap-ghost${tier === 1 ? ' snap-tier-1' : ''}`,
     })
   );
@@ -1662,17 +1672,15 @@ function ensurePieceDomPool(forceRebuild = false) {
     const color = (livingColorMap && livingColorMap[id]) || palette.colors[id];
     const dNorm = LOCAL_PIECE_PATHS[id].normal;
 
-    // 1. Resting dual-layer shadow group
+    // 1. Resting dual-layer GPU-native vector shadows (zero feGaussianBlur stall on any device!)
     const shadowGroup = createSvgEl('g', { 'pointer-events': 'none' });
     const shadowSoft = createSvgEl('path', {
       d: dNorm,
-      fill: isDark ? 'rgba(6, 8, 12, 0.30)' : 'rgba(34, 24, 14, 0.11)',
-      ...(fastMobile ? {} : { filter: 'url(#shadowSoftRest)' }),
+      fill: isDark ? 'rgba(4, 6, 10, 0.24)' : 'rgba(34, 24, 14, 0.08)',
     });
     const shadowAO = createSvgEl('path', {
       d: dNorm,
-      fill: isDark ? 'rgba(4, 6, 10, 0.38)' : 'rgba(28, 20, 12, 0.16)',
-      ...(fastMobile ? {} : { filter: 'url(#shadowAO)' }),
+      fill: isDark ? 'rgba(4, 6, 10, 0.34)' : 'rgba(28, 20, 12, 0.13)',
     });
     shadowGroup.appendChild(shadowSoft);
     shadowGroup.appendChild(shadowAO);
@@ -1692,13 +1700,12 @@ function ensurePieceDomPool(forceRebuild = false) {
     wallGroup.appendChild(wallMid);
     dom.pieceWallsLayer.appendChild(wallGroup);
 
-    // 3. Elevated airborne shadow + wall (shown only when piece is lifted/dragging/flipping)
+    // 3. Elevated airborne shadow + wall (zero heavy filter rasterization -> locked 60/120fps drag!)
     const floatContainer = createSvgEl('g', { display: 'none' });
     const floatShadow = createSvgEl('path', {
       d: dNorm,
-      fill: isDark ? 'rgba(4, 6, 10, 0.30)' : 'rgba(28, 20, 12, 0.15)',
+      fill: isDark ? 'rgba(4, 6, 10, 0.26)' : 'rgba(28, 20, 12, 0.13)',
       'pointer-events': 'none',
-      ...(fastMobile ? {} : { filter: 'url(#shadowSoftLift)' }),
     });
     const floatWallDeep = createSvgEl('path', {
       d: dNorm,
@@ -1732,12 +1739,11 @@ function ensurePieceDomPool(forceRebuild = false) {
     });
     topGroup.appendChild(hitPath);
 
-    // Base matte rounded shape (pillow bevel filter on desktop, crisp GPU-native vector rim on mobile)
+    // Crisp GPU-native matte rounded body (no per-frame SVG feGaussianBlur thrashing!)
     const bodyPath = createSvgEl('path', {
       d: dNorm,
       fill: color,
       class: 'piece-body',
-      ...(fastMobile ? {} : { filter: 'url(#softPillowBevel)' }),
     });
     topGroup.appendChild(bodyPath);
 
@@ -1759,12 +1765,12 @@ function ensurePieceDomPool(forceRebuild = false) {
     });
     topGroup.appendChild(lightPath);
 
-    // Crisp Apple-style top-edge silky bevel highlight (especially crisp on mobile without heavy blur!)
+    // Crisp Apple-style top-edge silky bevel highlight
     const rimPath = createSvgEl('path', {
       d: dNorm,
       fill: 'none',
-      stroke: isDark ? 'rgba(255, 248, 236, 0.24)' : 'rgba(255, 253, 248, 0.44)',
-      'stroke-width': fastMobile ? '0.046' : '0.024',
+      stroke: isDark ? 'rgba(255, 248, 236, 0.24)' : 'rgba(255, 253, 248, 0.48)',
+      'stroke-width': '0.042',
       'pointer-events': 'none',
     });
     topGroup.appendChild(rimPath);
@@ -1850,6 +1856,7 @@ function ensurePieceDomPool(forceRebuild = false) {
       outlinePath,
       lastFlipped: false,
       inFloat: false,
+      lastRenderKey: '',
     };
   }
 
@@ -1858,27 +1865,43 @@ function ensurePieceDomPool(forceRebuild = false) {
 }
 
 /**
- * Ultra-fast GPU transform updater for all 7 physical blocks (60/120fps smooth on mobile!).
+ * Ultra-fast dirty-checked GPU transform updater (0 DOM mutations for stationary pieces!).
  */
 function render3DPieces(forceRebuild = false) {
   const pool = ensurePieceDomPool(forceRebuild);
   const isDark = state.paletteKey === 'slate';
-  const fastMobile = isCoarsePointer();
 
   // Gently hide portrait tray helper text once any piece leaves the bottom holding well
   const trayLabel = document.getElementById('portraitTrayLabel');
   if (trayLabel) {
     const anyMovedUp = state.pieces.some((p) => p.y < 5.1);
-    trayLabel.setAttribute('opacity', anyMovedUp ? '0' : '0.62');
+    const wantOp = anyMovedUp ? '0' : '0.62';
+    if (trayLabel.getAttribute('opacity') !== wantOp) {
+      trayLabel.setAttribute('opacity', wantOp);
+    }
   }
 
-  // Re-order resting pieces cleanly back-to-front only if needed
   for (const piece of state.pieces) {
     const node = pool[piece.id];
     if (!node) continue;
 
-    // Update path `d` ONLY if flip state actually changed
     const isFlipped = Boolean(piece.flip);
+    const isDragging = state.drag?.type === 'move' && state.drag.pieceId === piece.id;
+    const isSelected = state.selectedId === piece.id;
+    const isOverlapping = state.overlappingIds.has(piece.id);
+    const isElevated = isDragging || piece.lift > 0.04 || piece.flipPhase > 0;
+    const lift = piece.lift;
+    const tx = piece.visX;
+    const ty = piece.visY - lift;
+    const rot = piece.visRot;
+    const sx = piece.scale * piece.flipScaleX;
+    const sy = piece.scale;
+    const shim = piece.shimmer > 0.01 ? (piece.shimmer * 0.48).toFixed(2) : '0';
+
+    const renderKey = `${tx.toFixed(3)}|${ty.toFixed(3)}|${rot.toFixed(1)}|${sx.toFixed(3)}|${sy.toFixed(3)}|${lift.toFixed(2)}|${isFlipped?1:0}|${isDragging?1:0}|${isSelected?1:0}|${isOverlapping?1:0}|${isElevated?1:0}|${shim}`;
+    if (!forceRebuild && node.lastRenderKey === renderKey) continue;
+    node.lastRenderKey = renderKey;
+
     if (node.lastFlipped !== isFlipped) {
       const nextD = isFlipped ? LOCAL_PIECE_PATHS[piece.id].flipped : LOCAL_PIECE_PATHS[piece.id].normal;
       for (const pathEl of node.allPaths) {
@@ -1887,31 +1910,18 @@ function render3DPieces(forceRebuild = false) {
       node.lastFlipped = isFlipped;
     }
 
-    const isDragging = state.drag?.type === 'move' && state.drag.pieceId === piece.id;
-    const isSelected = state.selectedId === piece.id;
-    const isOverlapping = state.overlappingIds.has(piece.id);
-    const isElevated = isDragging || piece.lift > 0.04 || piece.flipPhase > 0;
-
-    const lift = piece.lift;
-    const tx = piece.visX;
-    const ty = piece.visY - lift;
-    const rot = piece.visRot;
-    const sx = piece.scale * piece.flipScaleX;
-    const sy = piece.scale;
-
     const scalePart = Math.abs(sx - 1) > 0.002 || Math.abs(sy - 1) > 0.002
       ? ` scale(${sx.toFixed(4)} ${sy.toFixed(4)})`
       : '';
     const baseRot = `rotate(${rot.toFixed(2)})${scalePart}`;
     const topTransform = `translate(${tx.toFixed(4)} ${ty.toFixed(4)}) ${baseRot}`;
 
-    // Update visual classes, shimmer, and crisp selection outline
     node.topGroup.setAttribute(
       'class',
       `tangram-top-group${isDragging ? ' dragging' : ''}${isSelected ? ' selected' : ''}${isOverlapping ? ' overlapping' : ''}`
     );
     node.topGroup.setAttribute('transform', topTransform);
-    node.shimmerPath.setAttribute('fill-opacity', piece.shimmer > 0.01 ? (piece.shimmer * 0.48).toFixed(2) : '0');
+    node.shimmerPath.setAttribute('fill-opacity', shim);
     node.outlinePath.setAttribute(
       'stroke',
       isSelected ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 252, 246, 0.14)'
@@ -1929,11 +1939,11 @@ function render3DPieces(forceRebuild = false) {
         node.inFloat = true;
       }
 
-      const shDx = 0.06 + lift * 0.24;
-      const shDy = 0.24 + lift * 0.92;
+      const shDx = 0.08 + lift * 0.28;
+      const shDy = 0.24 + lift * 0.90;
       const shAlpha = isDark
-        ? Math.max(0.18, 0.36 - lift * 0.12)
-        : Math.max(0.09, (fastMobile ? 0.16 : 0.19) - lift * 0.05);
+        ? Math.max(0.16, 0.30 - lift * 0.10)
+        : Math.max(0.08, 0.15 - lift * 0.04);
       const thick = 0.14 + lift * 0.04;
       const wDx = thick * 0.12;
 
@@ -1967,11 +1977,11 @@ function render3DPieces(forceRebuild = false) {
       const wDx = thick * 0.12;
       node.shadowSoft.setAttribute(
         'transform',
-        `translate(${(tx + 0.05).toFixed(4)} ${(ty + (fastMobile ? 0.22 : 0.21)).toFixed(4)}) ${baseRot}`
+        `translate(${(tx + 0.06).toFixed(4)} ${(ty + 0.23).toFixed(4)}) ${baseRot}`
       );
       node.shadowAO.setAttribute(
         'transform',
-        `translate(${(tx + 0.015).toFixed(4)} ${(ty + 0.145).toFixed(4)}) ${baseRot}`
+        `translate(${(tx + 0.018).toFixed(4)} ${(ty + 0.155).toFixed(4)}) ${baseRot}`
       );
       node.wallDeep.setAttribute(
         'transform',
@@ -1981,15 +1991,6 @@ function render3DPieces(forceRebuild = false) {
         'transform',
         `translate(${(tx + wDx * 0.5).toFixed(4)} ${(ty + thick * 0.52).toFixed(4)}) ${baseRot}`
       );
-    }
-  }
-
-  // Keep selected resting piece on top of z-order smoothly
-  if (state.selectedId) {
-    const selNode = pool[state.selectedId];
-    if (selNode && !selNode.inFloat && selNode.topGroup.parentNode === dom.pieceTopsLayer) {
-      dom.pieceTopsLayer.appendChild(selNode.topGroup);
-      dom.pieceWallsLayer.appendChild(selNode.wallGroup);
     }
   }
 }
@@ -2167,7 +2168,14 @@ function bringToFront(pieceId) {
 
 function selectPiece(pieceId) {
   state.selectedId = pieceId;
-  if (pieceId) bringToFront(pieceId);
+  if (pieceId) {
+    bringToFront(pieceId);
+    const selNode = state.pieceDomPool?.[pieceId];
+    if (selNode && !selNode.inFloat && selNode.topGroup.parentNode === dom.pieceTopsLayer) {
+      dom.pieceTopsLayer.appendChild(selNode.topGroup);
+      dom.pieceWallsLayer.appendChild(selNode.wallGroup);
+    }
+  }
   render3DPieces();
   renderGizmo();
   updateDockStates();
@@ -2263,6 +2271,7 @@ function onPiecePointerDown(e, pieceId) {
   sound.playPickup();
   if (isTouch) haptic(6);
 
+  const otherPieces = state.pieces.filter((p) => p.id !== pieceId);
   state.drag = {
     type: 'move',
     pieceId,
@@ -2275,6 +2284,8 @@ function onPiecePointerDown(e, pieceId) {
     pieceStart: { x: piece.x, y: piece.y },
     preDragSnapshot: clonePiecesLogical(),
     openSlots: computeOpenDynamicSlots(pieceId),
+    otherPieces,
+    cachedNeighbors: buildSnapNeighborsCache(otherPieces, state.silhouetteSnapPts),
     moved: false,
     snapDelta: null,
     lastSnapKey: '',
@@ -2341,14 +2352,14 @@ function processPointerMove(clientX, clientY) {
     piece.x = Math.max(cfg.clampX[0], Math.min(cfg.clampX[1], state.drag.pieceStart.x + dx));
     piece.y = Math.max(cfg.clampY[0], Math.min(cfg.clampY[1], state.drag.pieceStart.y + dy + fingerOffset));
 
-    const others = state.pieces.filter((p) => p.id !== piece.id);
     const snap = computeMagneticSnap(
       piece,
-      others,
+      state.drag.otherPieces,
       state.silhouetteSnapPts,
       state.drag.isTouch ? 0.62 : 0.48,
       state.drag.openSlots,
-      state.drag.isTouch ? 0.80 : 0.64
+      state.drag.isTouch ? 0.80 : 0.64,
+      state.drag.cachedNeighbors
     );
     state.drag.snapDelta = snap;
 
@@ -2369,8 +2380,10 @@ function processPointerMove(clientX, clientY) {
       piece.visY = piece.y;
     }
 
-    // Real-time live Match % evaluation during drag!
-    if (state.mode !== 'sandbox' && state.currentLevel?.solution) {
+    // Real-time live Match % evaluation throttled cleanly to ~9Hz so drag stays locked at 60/120fps!
+    const nowMs = performance.now();
+    if (state.mode !== 'sandbox' && state.currentLevel?.solution && nowMs - state.lastLiveEvalAt >= 110) {
+      state.lastLiveEvalAt = nowMs;
       const livePieces = snap.snapped
         ? state.pieces.map((p) =>
             p.id === piece.id ? { ...p, x: piece.x + snap.dx, y: piece.y + snap.dy } : p
@@ -2383,7 +2396,7 @@ function processPointerMove(clientX, clientY) {
 
     renderSnapGhost();
     render3DPieces();
-    if (state.activeHint?.pieceId === piece.id) renderHints();
+    if (state.activeHint?.pieceId === piece.id && nowMs - state.lastLiveEvalAt < 20) renderHints();
   } else if (state.drag.type === 'rotate') {
     const travel = Math.hypot(
       clientX - state.drag.startClient.x,

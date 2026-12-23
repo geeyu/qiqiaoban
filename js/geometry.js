@@ -444,6 +444,27 @@ export function pieceMatchesSlotOrientation(pieceId, rot, flip, slot) {
 }
 
 /**
+ * Precompute stationary neighbor geometry ONCE on drag start so pointermove does zero redundant math!
+ */
+export function buildSnapNeighborsCache(otherPieces, silhouetteFeatures = null) {
+  const otherPolys = otherPieces.map((p) =>
+    getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
+  );
+  const otherBoxes = otherPolys.map((poly) => getBoundingBox([poly]));
+  const otherSnapPts = extractSnapPoints(otherPolys, true);
+  const silEdges = Array.isArray(silhouetteFeatures)
+    ? []
+    : silhouetteFeatures?.edges || [];
+  const allTargetEdges = [...silEdges];
+  for (const poly of otherPolys) {
+    for (let j = 0; j < poly.length; j++) {
+      allTargetEdges.push([poly[j], poly[(j + 1) % poly.length]]);
+    }
+  }
+  return { otherPolys, otherBoxes, otherSnapPts, allTargetEdges };
+}
+
+/**
  * 3-Tier Magnetic Snapping Engine:
  *   Tier 1: Dynamic solution slot lock (highest pull when piece orientation matches an open slot)
  *   Tier 2: Vertex-to-vertex & midpoint-to-vertex snap against neighbors + silhouette outer boundary
@@ -456,7 +477,8 @@ export function computeMagneticSnap(
   silhouetteFeatures = null,
   threshold = 0.48,
   dynamicSlots = null,
-  slotThreshold = 0.66
+  slotThreshold = 0.66,
+  cachedNeighbors = null
 ) {
   const activeVerts = getWorldVertices(
     activePiece.id,
@@ -470,14 +492,9 @@ export function computeMagneticSnap(
   const silPoints = Array.isArray(silhouetteFeatures)
     ? silhouetteFeatures
     : silhouetteFeatures?.points || [];
-  const silEdges = Array.isArray(silhouetteFeatures)
-    ? []
-    : silhouetteFeatures?.edges || [];
 
-  const otherPolys = otherPieces.map((p) =>
-    getWorldVertices(p.id, p.x, p.y, p.rot, p.flip)
-  );
-  const otherSnapPts = extractSnapPoints(otherPolys, true);
+  const cache = cachedNeighbors || buildSnapNeighborsCache(otherPieces, silhouetteFeatures);
+  const { otherPolys, otherBoxes, otherSnapPts, allTargetEdges } = cache;
 
   // Build active snap anchors (vertices + edge midpoints)
   const activeAnchors = [];
@@ -557,12 +574,6 @@ export function computeMagneticSnap(
 
   // ---- Tier 3: Flush edge-to-edge magnetic slide against neighbor & silhouette edges ----
   const edgeThreshold = threshold * 0.72;
-  const allTargetEdges = [...silEdges];
-  for (const poly of otherPolys) {
-    for (let j = 0; j < poly.length; j++) {
-      allTargetEdges.push([poly[j], poly[(j + 1) % poly.length]]);
-    }
-  }
 
   for (let i = 0; i < activeVerts.length; i++) {
     const a1 = activeVerts[i];
@@ -622,11 +633,23 @@ export function computeMagneticSnap(
 
   candidates.sort((a, b) => a.score - b.score);
 
-  for (const c of candidates) {
-    const shifted = activeVerts.map(([vx, vy]) => [vx + c.dx, vy + c.dy]);
+  const activeBox = getBoundingBox([activeVerts]);
+  const maxChecks = Math.min(candidates.length, 14);
+  for (let ci = 0; ci < maxChecks; ci++) {
+    const c = candidates[ci];
+    const sMinX = activeBox.minX + c.dx;
+    const sMaxX = activeBox.maxX + c.dx;
+    const sMinY = activeBox.minY + c.dy;
+    const sMaxY = activeBox.maxY + c.dy;
+    let shifted = null;
     let overlaps = false;
-    for (const other of otherPolys) {
-      if (polygonIntersectionArea(shifted, other) > 0.055) {
+    for (let oi = 0; oi < otherPolys.length; oi++) {
+      const ob = otherBoxes[oi];
+      if (sMaxX <= ob.minX || sMinX >= ob.maxX || sMaxY <= ob.minY || sMinY >= ob.maxY) {
+        continue;
+      }
+      if (!shifted) shifted = activeVerts.map(([vx, vy]) => [vx + c.dx, vy + c.dy]);
+      if (polygonIntersectionArea(shifted, otherPolys[oi]) > 0.055) {
         overlaps = true;
         break;
       }
